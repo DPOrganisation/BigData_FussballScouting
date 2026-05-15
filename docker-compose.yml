@@ -1,0 +1,124 @@
+version: '3.9'
+
+# ============================================================
+# Bundesliga Scouting Platform — Lokale Entwicklungsumgebung
+# ============================================================
+# Start:  docker-compose up -d
+# Stop:   docker-compose down
+# Logs:   docker-compose logs -f
+#
+# Dienste:
+#   MinIO        http://localhost:9001  (Admin UI)
+#   Kafka        localhost:9092
+#   Kafka UI     http://localhost:8080
+#   PostgreSQL   localhost:5432
+#   Superset     http://localhost:8088
+#   Grafana      http://localhost:3000
+# ============================================================
+
+services:
+
+  # ---- MinIO (Lokaler Lakehouse Object Storage) ----
+  minio:
+    image: minio/minio:latest
+    container_name: scouting-minio
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:-minioadmin}
+    command: server /data --console-address ":9001"
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # ---- Zookeeper (Kafka Dependency) ----
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.6.0
+    container_name: scouting-zookeeper
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+
+  # ---- Kafka (Streaming Ingestion) ----
+  kafka:
+    image: confluentinc/cp-kafka:7.6.0
+    container_name: scouting-kafka
+    ports:
+      - "9092:9092"
+    depends_on:
+      - zookeeper
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:9092
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+
+  # ---- Kafka UI (Monitoring) ----
+  kafka-ui:
+    image: provectuslabs/kafka-ui:latest
+    container_name: scouting-kafka-ui
+    ports:
+      - "8080:8080"
+    depends_on:
+      - kafka
+    environment:
+      KAFKA_CLUSTERS_0_NAME: local
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
+
+  # ---- PostgreSQL (Serving Layer) ----
+  postgres:
+    image: postgres:16-alpine
+    container_name: scouting-postgres
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-scouting}
+      POSTGRES_USER: ${POSTGRES_USER:-scouting}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-scouting}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U scouting"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ---- Apache Superset (Analytics Dashboards) ----
+  superset:
+    image: apache/superset:latest
+    container_name: scouting-superset
+    ports:
+      - "8088:8088"
+    depends_on:
+      - postgres
+    environment:
+      SUPERSET_SECRET_KEY: supersetsecretkey
+    command: >
+      sh -c "superset db upgrade &&
+             superset fab create-admin --username admin --firstname Admin --lastname User --email admin@scouting.local --password admin &&
+             superset init &&
+             superset run -h 0.0.0.0 -p 8088"
+
+  # ---- Grafana (Monitoring / Pipeline Health) ----
+  grafana:
+    image: grafana/grafana:latest
+    container_name: scouting-grafana
+    ports:
+      - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+    volumes:
+      - grafana_data:/var/lib/grafana
+
+volumes:
+  minio_data:
+  postgres_data:
+  grafana_data:
