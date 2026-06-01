@@ -90,34 +90,36 @@ def transform_teams():
 
 
 def transform_standings():
-    # Spark inferiert standings-Array manchmal als ARRAY<STRING> statt ARRAY<STRUCT>
-    # -> sicher: Python-native parsen, Rows flach bauen, dann createDataFrame
+    # Echte Feldstruktur:
+    # { position, team (str), team_id, played, won, drawn, lost, gf, ga, gd, pts,
+    #   xgf, xga, xgd, xg_games, form, live }
     path = RAW / "meta" / "standings_current.json"
     raw = json.loads(path.read_text(encoding="utf-8"))
 
     entries = raw.get("standings", [])
-    # Falls doppelt verschachtelt: [ [ {...}, {...} ] ]
     if entries and isinstance(entries[0], list):
         entries = entries[0]
 
-    rows = []
-    for e in entries:
-        team = e.get("team") or {}
-        rows.append({
-            "team_id":         str(team.get("id", "")),
-            "team_name":       team.get("name", ""),
+    rows = [
+        {
+            "position":        e.get("position"),
+            "team_id":         str(e.get("team_id", "")),
+            "team_name":       e.get("team", ""),
             "played":          e.get("played"),
-            "wins":            e.get("wins"),
-            "draws":           e.get("draws"),
-            "losses":          e.get("losses"),
-            "goals_for":       e.get("goals_for") or e.get("scoresFor"),
-            "goals_against":   e.get("goals_against") or e.get("scoresAgainst"),
-            "goal_difference": e.get("goal_difference") or e.get("goalsDiff"),
-            "points":          e.get("points"),
+            "wins":            e.get("won"),
+            "draws":           e.get("drawn"),
+            "losses":          e.get("lost"),
+            "goals_for":       e.get("gf"),
+            "goals_against":   e.get("ga"),
+            "goal_difference": e.get("gd"),
+            "points":          e.get("pts"),
             "xgf":             e.get("xgf"),
             "xga":             e.get("xga"),
+            "xgd":             e.get("xgd"),
             "form":            e.get("form"),
-        })
+        }
+        for e in entries
+    ]
 
     if not rows:
         print("  [SKIP] standings — keine Eintraege gefunden")
