@@ -90,30 +90,41 @@ def transform_teams():
 
 
 def transform_standings():
-    # standings_current.json hat die Struktur:
-    # { "grouped": ..., "league": ..., "season": ..., "standings": [ {...}, {...} ] }
-    # -> standings ist ein Array von Eintraegen, jeder hat ein team-Objekt
-    df = load_json(RAW / "meta" / "standings_current.json")
-    df_exploded = df.select(explode(col("standings")).alias("s"))
-    (
-        df_exploded.select(
-            col("s.team.id").alias("team_id"),
-            col("s.team.name").alias("team_name"),
-            col("s.played"),
-            col("s.wins"),
-            col("s.draws"),
-            col("s.losses"),
-            col("s.goals_for"),
-            col("s.goals_against"),
-            col("s.goal_difference"),
-            col("s.points"),
-            col("s.xgf"),
-            col("s.xga"),
-            col("s.form"),
-        )
-        .write.mode("overwrite")
-        .parquet(str(CURATED / "standings"))
-    )
+    # Spark inferiert standings-Array manchmal als ARRAY<STRING> statt ARRAY<STRUCT>
+    # -> sicher: Python-native parsen, Rows flach bauen, dann createDataFrame
+    path = RAW / "meta" / "standings_current.json"
+    raw = json.loads(path.read_text(encoding="utf-8"))
+
+    entries = raw.get("standings", [])
+    # Falls doppelt verschachtelt: [ [ {...}, {...} ] ]
+    if entries and isinstance(entries[0], list):
+        entries = entries[0]
+
+    rows = []
+    for e in entries:
+        team = e.get("team") or {}
+        rows.append({
+            "team_id":         str(team.get("id", "")),
+            "team_name":       team.get("name", ""),
+            "played":          e.get("played"),
+            "wins":            e.get("wins"),
+            "draws":           e.get("draws"),
+            "losses":          e.get("losses"),
+            "goals_for":       e.get("goals_for") or e.get("scoresFor"),
+            "goals_against":   e.get("goals_against") or e.get("scoresAgainst"),
+            "goal_difference": e.get("goal_difference") or e.get("goalsDiff"),
+            "points":          e.get("points"),
+            "xgf":             e.get("xgf"),
+            "xga":             e.get("xga"),
+            "form":            e.get("form"),
+        })
+
+    if not rows:
+        print("  [SKIP] standings — keine Eintraege gefunden")
+        return
+
+    df = spark.createDataFrame(rows)
+    df.write.mode("overwrite").parquet(str(CURATED / "standings"))
     print("  [OK] standings")
 
 
