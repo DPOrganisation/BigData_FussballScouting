@@ -64,9 +64,9 @@ def transform_players():
             col("contract_until"),
             col("availability"),
             col("injury_type"),
-            col("expected_return"),
-            col("team.id").alias("team_id"),
-            col("team.name").alias("team_name"),
+            col("injury_expected_return"),
+            col("current_team.id").alias("team_id"),
+            col("current_team.name").alias("team_name"),
         )
         .write.mode("overwrite")
         .parquet(str(CURATED / "players"))
