@@ -90,22 +90,26 @@ def transform_teams():
 
 
 def transform_standings():
+    # standings_current.json hat die Struktur:
+    # { "grouped": ..., "league": ..., "season": ..., "standings": [ {...}, {...} ] }
+    # -> standings ist ein Array von Eintraegen, jeder hat ein team-Objekt
     df = load_json(RAW / "meta" / "standings_current.json")
+    df_exploded = df.select(explode(col("standings")).alias("s"))
     (
-        df.select(
-            col("team.id").alias("team_id"),
-            col("team.name").alias("team_name"),
-            col("played"),
-            col("wins"),
-            col("draws"),
-            col("losses"),
-            col("goals_for"),
-            col("goals_against"),
-            col("goal_difference"),
-            col("points"),
-            col("xgf"),
-            col("xga"),
-            col("form"),
+        df_exploded.select(
+            col("s.team.id").alias("team_id"),
+            col("s.team.name").alias("team_name"),
+            col("s.played"),
+            col("s.wins"),
+            col("s.draws"),
+            col("s.losses"),
+            col("s.goals_for"),
+            col("s.goals_against"),
+            col("s.goal_difference"),
+            col("s.points"),
+            col("s.xgf"),
+            col("s.xga"),
+            col("s.form"),
         )
         .write.mode("overwrite")
         .parquet(str(CURATED / "standings"))
