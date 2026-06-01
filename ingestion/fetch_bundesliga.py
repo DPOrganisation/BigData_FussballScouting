@@ -12,26 +12,33 @@ Voraussetzungen:
 Start:
     cp .env.example .env       # Token eintragen!
     python ingestion/fetch_bundesliga.py
+
+Performance-Tuning via .env:
+    WORKERS=20       # parallele Threads (default: 20)
+    SLEEP=0          # Pause zwischen Requests in Sekunden (default: 0)
 """
 
 import os
 import json
 import time
+import threading
 import requests
 from pathlib import Path
 from urllib.parse import urljoin
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dotenv import load_dotenv
 
 load_dotenv()
 
-BASE_URL = "https://sports.bzzoiro.com/api/"
-LEAGUE_ID = int(os.getenv("LEAGUE_ID", 5))
-TZ = os.getenv("TIMEZONE", "Europe/Berlin")
-SLEEP = 0.15
+BASE_URL    = "https://sports.bzzoiro.com/api/"
+LEAGUE_ID  = int(os.getenv("LEAGUE_ID", 5))
+TZ         = os.getenv("TIMEZONE", "Europe/Berlin")
+SLEEP      = float(os.getenv("SLEEP", 0))
+WORKERS    = int(os.getenv("WORKERS", 20))
 
 # Retry-Konfiguration
-MAX_RETRIES = 3
-RETRY_BACKOFF = [2, 5, 10]  # Sekunden Wartezeit pro Versuch
+MAX_RETRIES    = 3
+RETRY_BACKOFF  = [2, 5, 10]
 RETRYABLE_CODES = {429, 500, 502, 503, 504}
 
 API_TOKEN = os.getenv("BZZOIRO_API_TOKEN", "")
@@ -44,65 +51,73 @@ if not API_TOKEN:
 
 HEADERS = {
     "Authorization": f"Token {API_TOKEN}",
-    "Accept": "application/json",
-    "User-Agent": "bundesliga-scouting-ingestion/1.0",
+    "Accept":        "application/json",
+    "User-Agent":    "bundesliga-scouting-ingestion/1.0",
 }
 
 OUTPUT_ROOT = Path("data/raw/bundesliga")
-META_DIR = OUTPUT_ROOT / "meta"
+META_DIR    = OUTPUT_ROOT / "meta"
 
-session = requests.Session()
-session.headers.update(HEADERS)
+# Thread-safe Session Factory: jeder Thread bekommt seine eigene Session
+_thread_local = threading.local()
 
-# Globales Gap-Tracking
+def get_session() -> requests.Session:
+    if not hasattr(_thread_local, "session"):
+        s = requests.Session()
+        s.headers.update(HEADERS)
+        _thread_local.session = s
+    return _thread_local.session
+
+# Globales Gap-Tracking (thread-safe)
 _gaps: list[dict] = []
-
+_gaps_lock = threading.Lock()
 
 def _record_gap(context: str, url: str, params: dict = None):
     entry = {"context": context, "url": url, "params": params or {}}
-    _gaps.append(entry)
-    print(f"  [SKIP] {context} — {url} (params={params})")
+    with _gaps_lock:
+        _gaps.append(entry)
+    print(f"  [SKIP] {context} — {url}")
 
 
 # ------------------------------------------------------------------ helpers
 
 def request_json(url: str, params: dict = None, context: str = "") -> dict | list | None:
-    """
-    HTTP GET mit Retry-Logik für 5xx/429.
-    Gibt None zurück wenn alle Versuche scheitern (kein Crash).
-    """
+    """HTTP GET mit Retry. Thread-safe. Gibt None bei dauerhaftem Fehler."""
+    session = get_session()
     for attempt in range(MAX_RETRIES):
         try:
             r = session.get(url, params=params, timeout=60)
             if r.status_code in RETRYABLE_CODES:
                 wait = RETRY_BACKOFF[min(attempt, len(RETRY_BACKOFF) - 1)]
-                print(f"  [RETRY {attempt + 1}/{MAX_RETRIES}] {r.status_code} — warte {wait}s — {url}")
+                print(f"  [RETRY {attempt+1}/{MAX_RETRIES}] {r.status_code} — warte {wait}s — {url}")
                 time.sleep(wait)
                 continue
             r.raise_for_status()
-            time.sleep(SLEEP)
+            if SLEEP > 0:
+                time.sleep(SLEEP)
             return r.json()
         except requests.exceptions.HTTPError as e:
             wait = RETRY_BACKOFF[min(attempt, len(RETRY_BACKOFF) - 1)]
             if attempt < MAX_RETRIES - 1:
-                print(f"  [RETRY {attempt + 1}/{MAX_RETRIES}] {e} — warte {wait}s")
+                print(f"  [RETRY {attempt+1}/{MAX_RETRIES}] {e} — warte {wait}s")
                 time.sleep(wait)
             else:
-                _record_gap(context or "request_json", url, params)
+                _record_gap(context or "unknown", url, params)
                 return None
         except requests.exceptions.RequestException as e:
             wait = RETRY_BACKOFF[min(attempt, len(RETRY_BACKOFF) - 1)]
             if attempt < MAX_RETRIES - 1:
-                print(f"  [RETRY {attempt + 1}/{MAX_RETRIES}] Verbindungsfehler {e} — warte {wait}s")
+                print(f"  [RETRY {attempt+1}/{MAX_RETRIES}] Verbindungsfehler — warte {wait}s")
                 time.sleep(wait)
             else:
-                _record_gap(context or "request_json", url, params)
+                _record_gap(context or "unknown", url, params)
                 return None
-    _record_gap(context or "request_json", url, params)
+    _record_gap(context or "unknown", url, params)
     return None
 
 
 def fetch_paginated(endpoint: str, params: dict = None, context: str = "") -> list:
+    """Paginiert sequentiell (nächste Seite hängt von vorheriger ab)."""
     params = dict(params or {})
     url = urljoin(BASE_URL, endpoint.lstrip("/"))
     results = []
@@ -124,6 +139,40 @@ def write_json(path: Path, data):
     with path.open("w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
     print(f"  [OK] {path}")
+
+
+def parallel_fetch(tasks: list[dict], key_fn, context_prefix: str) -> dict:
+    """
+    Führt mehrere request_json-Calls parallel aus.
+
+    tasks: Liste von {"key": ..., "url": ..., "params": ...}
+    Gibt Dict {key: result} zurück. None-Ergebnisse werden weggelassen.
+    """
+    results = {}
+    with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+        future_map = {
+            pool.submit(
+                request_json,
+                t["url"],
+                t.get("params"),
+                f"{context_prefix}/{t['key']}"
+            ): t["key"]
+            for t in tasks
+        }
+        for future in as_completed(future_map):
+            key = future_map[future]
+            data = future.result()
+            if data is not None:
+                results[key] = data
+    return results
+
+
+def parallel_fetch_list(tasks: list[dict], context_prefix: str) -> list:
+    """
+    Wie parallel_fetch, gibt aber eine Liste zurück (Reihenfolge nicht garantiert).
+    tasks: Liste von {"key": ..., "url": ..., "params": ...}
+    """
+    return list(parallel_fetch(tasks, lambda t: t["key"], context_prefix).values())
 
 
 # ------------------------------------------------------------------ steps
@@ -154,15 +203,13 @@ def step_teams() -> tuple[list, list]:
     teams = fetch_paginated("teams/", {"league": LEAGUE_ID}, context="teams/list")
     write_json(OUTPUT_ROOT / "teams" / "teams.json", teams)
 
-    details = []
-    for t in teams:
-        tid = t["id"]
-        detail = request_json(
-            urljoin(BASE_URL, f"teams/{tid}/"),
-            context=f"teams/detail/{tid}"
-        )
-        if detail is not None:
-            details.append(detail)
+    # Team-Details parallel
+    tasks = [
+        {"key": t["id"], "url": urljoin(BASE_URL, f"teams/{t['id']}/"), "params": None}
+        for t in teams
+    ]
+    detail_map = parallel_fetch(tasks, lambda t: t["key"], "teams/detail")
+    details = list(detail_map.values())
     write_json(OUTPUT_ROOT / "teams" / "team_details.json", details)
 
     return teams, details
@@ -170,6 +217,7 @@ def step_teams() -> tuple[list, list]:
 
 def step_players(teams: list) -> list:
     print("\n[3/7] Spieler pro Team ...")
+    # Teams-Spieler sequentiell (paginiert, Reihenfolge wichtig)
     all_players, seen, by_team = [], set(), {}
     for team in teams:
         tid = team["id"]
@@ -186,11 +234,10 @@ def step_players(teams: list) -> list:
 
 
 def step_seasons(seasons: list, teams: list, players: list):
-    print("\n[4/7] Events & Player-Stats pro Saison ...")
-    event_ids_global = set()
+    print(f"\n[4/7] Events & Player-Stats pro Saison ... ({WORKERS} parallele Threads)")
 
     for season in seasons:
-        sid = season["id"]
+        sid  = season["id"]
         name = season.get("name", str(sid))
         season_dir = OUTPUT_ROOT / "seasons" / str(sid)
         season_dir.mkdir(parents=True, exist_ok=True)
@@ -205,7 +252,7 @@ def step_seasons(seasons: list, teams: list, players: list):
         if s is not None:
             write_json(season_dir / "standings.json", s)
 
-        # Events (light)
+        # Events
         events = fetch_paginated(
             "events/",
             {"season": sid, "league": LEAGUE_ID, "tz": TZ},
@@ -213,24 +260,33 @@ def step_seasons(seasons: list, teams: list, players: list):
         )
         write_json(season_dir / "events.json", events)
         event_ids = {e["id"] for e in events if "id" in e}
-        event_ids_global |= event_ids
 
-        # Event-Details inkl. Shotmap, Lineups, Momentum, xG, Average Positions
-        details = []
-        for e in events:
-            eid = e["id"]
-            d = request_json(
-                urljoin(BASE_URL, f"events/{eid}/"),
-                {"tz": TZ, "full": "true"},
-                context=f"seasons/{sid}/event_detail/{eid}"
-            )
-            if d is not None:
-                details.append(d)
+        # Event-Details PARALLEL
+        print(f"    → {len(events)} Events parallel laden ...")
+        tasks = [
+            {
+                "key": e["id"],
+                "url": urljoin(BASE_URL, f"events/{e['id']}/"),
+                "params": {"tz": TZ, "full": "true"}
+            }
+            for e in events
+        ]
+        detail_map = parallel_fetch(tasks, lambda t: t["key"], f"seasons/{sid}/event_detail")
+        details = list(detail_map.values())
         write_json(season_dir / "event_details_full.json", details)
 
-        # Player-Stats pro Team
-        team_stats = {}
-        for t in teams:
+        # Player-Stats pro Team PARALLEL
+        print(f"    → {len(teams)} Teams player-stats parallel laden ...")
+        team_tasks = [
+            {
+                "key": str(t["id"]),
+                "url": urljoin(BASE_URL, "player-stats/"),
+                "params": {"team": t["id"], "tz": TZ}
+            }
+            for t in teams
+        ]
+        # Paginierung pro Team sequentiell, aber Teams untereinander parallel
+        def fetch_team_stats(t):
             tid = t["id"]
             stats = fetch_paginated(
                 "player-stats/",
@@ -238,23 +294,37 @@ def step_seasons(seasons: list, teams: list, players: list):
                 context=f"seasons/{sid}/player_stats_team/{tid}"
             )
             filtered = [s for s in stats if s.get("event", {}).get("id") in event_ids]
-            team_stats[str(tid)] = filtered
+            return str(tid), filtered
+
+        team_stats = {}
+        with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+            futures = {pool.submit(fetch_team_stats, t): t for t in teams}
+            for future in as_completed(futures):
+                tid_str, filtered = future.result()
+                team_stats[tid_str] = filtered
         write_json(season_dir / "player_stats_by_team.json", team_stats)
 
-        # Player-Stats pro Spieler
-        player_stats = {}
-        for p in players:
-            pid = p.get("id")
-            if not pid:
-                continue
+        # Player-Stats pro Spieler PARALLEL
+        players_with_id = [p for p in players if p.get("id")]
+        print(f"    → {len(players_with_id)} Spieler player-stats parallel laden ...")
+
+        def fetch_player_stats(p):
+            pid = p["id"]
             stats = fetch_paginated(
                 "player-stats/",
                 {"player": pid, "tz": TZ},
                 context=f"seasons/{sid}/player_stats_player/{pid}"
             )
             filtered = [s for s in stats if s.get("event", {}).get("id") in event_ids]
-            if filtered:
-                player_stats[str(pid)] = filtered
+            return str(pid), filtered
+
+        player_stats = {}
+        with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+            futures = {pool.submit(fetch_player_stats, p): p for p in players_with_id}
+            for future in as_completed(futures):
+                pid_str, filtered = future.result()
+                if filtered:
+                    player_stats[pid_str] = filtered
         write_json(season_dir / "player_stats_by_player.json", player_stats)
 
 
@@ -277,15 +347,16 @@ def step_predictions():
 def step_manifest(seasons: list, teams: list, players: list):
     print("\n[7/7] Manifest schreiben ...")
     manifest = {
-        "league_id": LEAGUE_ID,
-        "league_name": "Bundesliga",
-        "timezone": TZ,
-        "source": BASE_URL,
+        "league_id":      LEAGUE_ID,
+        "league_name":    "Bundesliga",
+        "timezone":       TZ,
+        "source":         BASE_URL,
+        "workers":        WORKERS,
         "seasons_fetched": [s["id"] for s in seasons],
-        "teams_fetched": len(teams),
+        "teams_fetched":  len(teams),
         "players_fetched": len(players),
         "storage": {
-            "local_raw": str(OUTPUT_ROOT),
+            "local_raw":        str(OUTPUT_ROOT),
             "minio_raw_bucket": "scouting-raw",
             "minio_path_prefix": "bundesliga/",
             "next_step": "Spark-Job liest data/raw/bundesliga/** und schreibt kuratierte Parquet/Iceberg-Tabellen nach scouting-curated/"
@@ -299,7 +370,7 @@ def step_manifest(seasons: list, teams: list, players: list):
             "players/players.json",
             "players/players_by_team.json",
             "seasons/{id}/events.json",
-            "seasons/{id}/event_details_full.json  <- enthält shotmap, lineups, momentum, xg_per_minute, average_positions",
+            "seasons/{id}/event_details_full.json",
             "seasons/{id}/player_stats_by_team.json",
             "seasons/{id}/player_stats_by_player.json",
             "live/live.json",
@@ -333,11 +404,12 @@ def print_gap_report():
 def main():
     print("=" * 60)
     print("Bundesliga Batch Ingestion — Bzzoiro Sports Data API")
+    print(f"Konfiguration: WORKERS={WORKERS}, SLEEP={SLEEP}s, MAX_RETRIES={MAX_RETRIES}")
     print("=" * 60)
 
     league, seasons = step_league_meta()
-    teams, _ = step_teams()
-    players = step_players(teams)
+    teams, _        = step_teams()
+    players         = step_players(teams)
     step_seasons(seasons, teams, players)
     step_live()
     step_predictions()
