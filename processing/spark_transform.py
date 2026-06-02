@@ -131,23 +131,28 @@ def transform_standings():
 
 
 def transform_events(season_id: str):
+    # Echte Feldstruktur:
+    # { id, league, season{id,name,year}, home_team(str), away_team(str),
+    #   home_team_obj{id,...}, away_team_obj{id,...}, event_date,
+    #   round_number, round_name, status,
+    #   home_score(int), away_score(int) }
+    # xg nicht vorhanden
     season_dir = RAW / "seasons" / season_id
     df = load_json(season_dir / "event_details_full.json")
     (
         df.select(
             col("id").cast("long").alias("match_id"),
-            col("season.id").alias("season_id"),
-            col("home_team.id").alias("home_team_id"),
-            col("home_team.name").alias("home_team_name"),
-            col("away_team.id").alias("away_team_id"),
-            col("away_team.name").alias("away_team_name"),
+            col("season.id").cast("long").alias("season_id"),
+            col("home_team_obj.id").alias("home_team_id"),
+            col("home_team").alias("home_team_name"),
+            col("away_team_obj.id").alias("away_team_id"),
+            col("away_team").alias("away_team_name"),
             col("status"),
-            col("start_timestamp"),
-            col("round.round").alias("round"),
-            col("home_score.current").alias("home_goals"),
-            col("away_score.current").alias("away_goals"),
-            col("xg.home").alias("home_xg"),
-            col("xg.away").alias("away_xg"),
+            col("event_date"),
+            col("round_number"),
+            col("round_name"),
+            col("home_score").cast("int").alias("home_goals"),
+            col("away_score").cast("int").alias("away_goals"),
         )
         .write.mode("overwrite")
         .parquet(str(CURATED / "matches" / season_id))
