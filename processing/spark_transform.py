@@ -21,7 +21,12 @@ load_dotenv()
 
 try:
     from pyspark.sql import SparkSession
+    from pyspark.sql import Row
     from pyspark.sql.functions import col, explode, lit, when
+    from pyspark.sql.types import (
+        StructType, StructField,
+        LongType, StringType, IntegerType, DoubleType
+    )
 except ImportError:
     raise SystemExit(
         "PySpark nicht installiert.\n"
@@ -44,6 +49,22 @@ spark.sparkContext.setLogLevel("WARN")
 
 def load_json(path: Path):
     return spark.read.option("multiline", "true").json(str(path))
+
+
+def _int(v):
+    try: return int(v) if v is not None else None
+    except (TypeError, ValueError): return None
+
+def _float(v):
+    try: return float(v) if v is not None else None
+    except (TypeError, ValueError): return None
+
+def _long(v):
+    try: return int(v) if v is not None else None
+    except (TypeError, ValueError): return None
+
+def _str(v):
+    return str(v) if v is not None else None
 
 
 def transform_players():
@@ -90,53 +111,40 @@ def transform_teams():
 
 
 def transform_standings():
-    # Echte Feldstruktur:
-    # { position, team (str), team_id, played, won, drawn, lost, gf, ga, gd, pts,
-    #   xgf, xga, xgd, xg_games, form, live }
     path = RAW / "meta" / "standings_current.json"
     raw = json.loads(path.read_text(encoding="utf-8"))
-
     entries = raw.get("standings", [])
     if entries and isinstance(entries[0], list):
         entries = entries[0]
-
     rows = [
         {
-            "position":        e.get("position"),
-            "team_id":         str(e.get("team_id", "")),
-            "team_name":       e.get("team", ""),
-            "played":          e.get("played"),
-            "wins":            e.get("won"),
-            "draws":           e.get("drawn"),
-            "losses":          e.get("lost"),
-            "goals_for":       e.get("gf"),
-            "goals_against":   e.get("ga"),
-            "goal_difference": e.get("gd"),
-            "points":          e.get("pts"),
-            "xgf":             e.get("xgf"),
-            "xga":             e.get("xga"),
-            "xgd":             e.get("xgd"),
-            "form":            e.get("form"),
+            "position":        _int(e.get("position")),
+            "team_id":         _str(e.get("team_id")),
+            "team_name":       _str(e.get("team")),
+            "played":          _int(e.get("played")),
+            "wins":            _int(e.get("won")),
+            "draws":           _int(e.get("drawn")),
+            "losses":          _int(e.get("lost")),
+            "goals_for":       _int(e.get("gf")),
+            "goals_against":   _int(e.get("ga")),
+            "goal_difference": _int(e.get("gd")),
+            "points":          _int(e.get("pts")),
+            "xgf":             _float(e.get("xgf")),
+            "xga":             _float(e.get("xga")),
+            "xgd":             _float(e.get("xgd")),
+            "form":            _str(e.get("form")),
         }
         for e in entries
     ]
-
     if not rows:
         print("  [SKIP] standings — keine Eintraege gefunden")
         return
-
     df = spark.createDataFrame(rows)
     df.write.mode("overwrite").parquet(str(CURATED / "standings"))
     print("  [OK] standings")
 
 
 def transform_events(season_id: str):
-    # Echte Feldstruktur:
-    # { id, league, season{id,name,year}, home_team(str), away_team(str),
-    #   home_team_obj{id,...}, away_team_obj{id,...}, event_date,
-    #   round_number, round_name, status,
-    #   home_score(int), away_score(int) }
-    # xg nicht vorhanden
     season_dir = RAW / "seasons" / season_id
     df = load_json(season_dir / "event_details_full.json")
     (
@@ -160,58 +168,98 @@ def transform_events(season_id: str):
     print(f"  [OK] matches season {season_id}")
 
 
+PLAYER_STATS_SCHEMA = StructType([
+    StructField("player_id",            LongType(),    True),
+    StructField("player_name",           StringType(),  True),
+    StructField("match_id",              LongType(),    True),
+    StructField("team_id",               StringType(),  True),
+    StructField("minutes_played",        IntegerType(), True),
+    StructField("rating",                DoubleType(),  True),
+    StructField("goals",                 IntegerType(), True),
+    StructField("assists",               IntegerType(), True),
+    StructField("xg",                    DoubleType(),  True),
+    StructField("xa",                    DoubleType(),  True),
+    StructField("shots",                 IntegerType(), True),
+    StructField("shots_on_target",       IntegerType(), True),
+    StructField("passes",                IntegerType(), True),
+    StructField("accurate_passes",       IntegerType(), True),
+    StructField("key_passes",            IntegerType(), True),
+    StructField("crosses",               IntegerType(), True),
+    StructField("long_balls",            IntegerType(), True),
+    StructField("dribble_attempts",      IntegerType(), True),
+    StructField("dribbles_succeeded",    IntegerType(), True),
+    StructField("duels_total",           IntegerType(), True),
+    StructField("duels_won",             IntegerType(), True),
+    StructField("aerials_total",         IntegerType(), True),
+    StructField("aerials_won",           IntegerType(), True),
+    StructField("tackles",               IntegerType(), True),
+    StructField("interceptions",         IntegerType(), True),
+    StructField("clearances",            IntegerType(), True),
+    StructField("recoveries",            IntegerType(), True),
+    StructField("fouls_committed",       IntegerType(), True),
+    StructField("fouls_suffered",        IntegerType(), True),
+    StructField("yellow_cards",          IntegerType(), True),
+    StructField("red_cards",             IntegerType(), True),
+    StructField("touches",               IntegerType(), True),
+    StructField("saves",                 IntegerType(), True),
+])
+
+
 def transform_player_stats(season_id: str):
     season_dir = RAW / "seasons" / season_id
     path = season_dir / "player_stats_by_player.json"
     if not path.exists():
         return
     raw = json.loads(path.read_text(encoding="utf-8"))
+
     rows = []
     for pid, stats in raw.items():
         for s in stats:
-            rows.append(s)
+            player = s.get("player") or {}
+            event  = s.get("event")  or {}
+            team   = s.get("team")   or {}
+            rows.append(Row(
+                player_id          = _long(player.get("id")),
+                player_name        = _str(player.get("name")),
+                match_id           = _long(event.get("id")),
+                team_id            = _str(team.get("id")),
+                minutes_played     = _int(s.get("minutes_played")),
+                rating             = _float(s.get("rating")),
+                goals              = _int(s.get("goals")),
+                assists            = _int(s.get("assists")),
+                xg                 = _float(s.get("expected_goals")),
+                xa                 = _float(s.get("expected_assists")),
+                shots              = _int(s.get("shots")),
+                shots_on_target    = _int(s.get("shots_on_target")),
+                passes             = _int(s.get("passes")),
+                accurate_passes    = _int(s.get("accurate_passes")),
+                key_passes         = _int(s.get("key_passes")),
+                crosses            = _int(s.get("crosses")),
+                long_balls         = _int(s.get("long_balls")),
+                dribble_attempts   = _int(s.get("dribble_attempts")),
+                dribbles_succeeded = _int(s.get("dribbles_succeeded")),
+                duels_total        = _int(s.get("duels_total")),
+                duels_won          = _int(s.get("duels_won")),
+                aerials_total      = _int(s.get("aerials_total")),
+                aerials_won        = _int(s.get("aerials_won")),
+                tackles            = _int(s.get("tackles")),
+                interceptions      = _int(s.get("interceptions")),
+                clearances         = _int(s.get("clearances")),
+                recoveries         = _int(s.get("recoveries")),
+                fouls_committed    = _int(s.get("fouls_committed")),
+                fouls_suffered     = _int(s.get("fouls_suffered")),
+                yellow_cards       = _int(s.get("yellow_cards")),
+                red_cards          = _int(s.get("red_cards")),
+                touches            = _int(s.get("touches")),
+                saves              = _int(s.get("saves")),
+            ))
+
     if not rows:
+        print(f"  [SKIP] player_stats season {season_id} — leer")
         return
-    df = spark.createDataFrame(rows)
-    (
-        df.select(
-            col("player.id").cast("long").alias("player_id"),
-            col("player.name").alias("player_name"),
-            col("event.id").cast("long").alias("match_id"),
-            col("team.id").alias("team_id"),
-            col("minutes_played").cast("int"),
-            col("rating").cast("double"),
-            col("goals").cast("int"),
-            col("assists").cast("int"),
-            col("expected_goals").alias("xg").cast("double"),
-            col("expected_assists").alias("xa").cast("double"),
-            col("shots").cast("int"),
-            col("shots_on_target").cast("int"),
-            col("passes").cast("int"),
-            col("accurate_passes").cast("int"),
-            col("key_passes").cast("int"),
-            col("crosses").cast("int"),
-            col("long_balls").cast("int"),
-            col("dribble_attempts").cast("int"),
-            col("dribbles_succeeded").cast("int"),
-            col("duels_total").cast("int"),
-            col("duels_won").cast("int"),
-            col("aerials_total").cast("int"),
-            col("aerials_won").cast("int"),
-            col("tackles").cast("int"),
-            col("interceptions").cast("int"),
-            col("clearances").cast("int"),
-            col("recoveries").cast("int"),
-            col("fouls_committed").cast("int"),
-            col("fouls_suffered").cast("int"),
-            col("yellow_cards").cast("int"),
-            col("red_cards").cast("int"),
-            col("touches").cast("int"),
-            col("saves").cast("int"),
-        )
-        .write.mode("overwrite")
-        .parquet(str(CURATED / "player_match_stats" / season_id))
-    )
+
+    df = spark.createDataFrame(rows, schema=PLAYER_STATS_SCHEMA)
+    df.write.mode("overwrite").parquet(str(CURATED / "player_match_stats" / season_id))
     print(f"  [OK] player_match_stats season {season_id}")
 
 
