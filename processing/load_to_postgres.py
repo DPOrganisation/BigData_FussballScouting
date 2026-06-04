@@ -20,7 +20,6 @@ Umgebungsvariablen (.env oder Shell):
 """
 
 import os
-import math
 import time
 from pathlib import Path
 
@@ -29,11 +28,10 @@ from dotenv import load_dotenv
 load_dotenv()
 
 try:
-    import numpy as np
     import pandas as pd
     import pyarrow.parquet as pq
 except ImportError:
-    raise SystemExit("Fehlende Abhaengigkeiten.\nInstalliere: pip install pandas pyarrow numpy")
+    raise SystemExit("Fehlende Abhaengigkeiten.\nInstalliere: pip install pandas pyarrow")
 
 try:
     import psycopg2
@@ -52,6 +50,9 @@ PG_PASS = os.getenv("POSTGRES_PASSWORD", "scouting")
 
 BATCH_SIZE = 2000
 
+# INTEGER-Spalten in player_match_stats die gecasted werden muessen
+# Pandas liest sie als float64 (wegen NaN), psycopg2 schickt sie dann
+# als Python-float was Postgres als out-of-range ablehnt.
 PMS_INT_COLS = [
     "minutes_played", "goals", "assists", "shots", "shots_on_target",
     "passes", "accurate_passes", "key_passes", "crosses", "long_balls",
@@ -169,6 +170,7 @@ CREATE TABLE IF NOT EXISTS player_match_stats (
     PRIMARY KEY (player_id, match_id)
 );
 
+-- Indizes fuer Join- und Filter-Performance
 CREATE INDEX IF NOT EXISTS idx_matches_season        ON matches (season_id);
 CREATE INDEX IF NOT EXISTS idx_matches_home_team     ON matches (home_team_id);
 CREATE INDEX IF NOT EXISTS idx_matches_away_team     ON matches (away_team_id);
@@ -191,7 +193,8 @@ def init_schema(conn):
 def read_parquet_dir(path: Path) -> pd.DataFrame:
     if not path.exists():
         return pd.DataFrame()
-    if not list(path.rglob("*.parquet")):
+    parts = list(path.rglob("*.parquet"))
+    if not parts:
         return pd.DataFrame()
     return pq.read_table(path).to_pandas()
 
@@ -205,28 +208,22 @@ def read_partitioned_parquet(base: Path) -> pd.DataFrame:
             df = read_parquet_dir(season_dir)
             if not df.empty:
                 frames.append(df)
-    return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
+    if not frames:
+        return pd.DataFrame()
+    return pd.concat(frames, ignore_index=True)
 
 
-# ------------------------------------------------------------------ Typ-Konvertierung
-def py_val(v):
+# ------------------------------------------------------------------ Typ-Cast Helper
+def cast_int_cols(df: pd.DataFrame, cols: list) -> pd.DataFrame:
     """
-    Konvertiert jeden Wert zu einem Python-nativen Typ den psycopg2 versteht.
-    numpy.int64, numpy.float64, pandas NA, NaN, float(inf) -> int / float / None
+    Castet float64-Spalten (entstanden durch NaN in int-Feldern) zurueck
+    auf pandas Int64 (nullable integer). psycopg2 schickt dann Python int
+    oder None statt float an Postgres.
     """
-    # None und pandas NA
-    if v is None or v is pd.NA:
-        return None
-    # numpy Integer-Typen
-    if isinstance(v, (np.integer,)):
-        return int(v)
-    # numpy Float-Typen
-    if isinstance(v, (np.floating,)):
-        return None if math.isnan(v) else float(v)
-    # Python float NaN
-    if isinstance(v, float) and math.isnan(v):
-        return None
-    return v
+    for col in cols:
+        if col in df.columns:
+            df[col] = pd.to_numeric(df[col], errors="coerce").astype("Int64")
+    return df
 
 
 # ------------------------------------------------------------------ Upsert-Helper
@@ -234,6 +231,10 @@ def upsert(conn, table: str, df: pd.DataFrame, conflict_cols: list, update_cols:
     if df.empty:
         print(f"  [SKIP] {table} — keine Daten")
         return
+
+    # NaN/NA → None fuer psycopg2
+    # pandas Int64 NA wird automatisch zu None beim itertuples()
+    df = df.where(pd.notna(df), other=None)
 
     cols     = list(df.columns)
     conflict = ", ".join(conflict_cols)
@@ -243,13 +244,18 @@ def upsert(conn, table: str, df: pd.DataFrame, conflict_cols: list, update_cols:
         f"ON CONFLICT ({conflict}) DO UPDATE SET {updates}"
     )
 
-    rows   = [tuple(py_val(v) for v in row) for row in df.itertuples(index=False, name=None)]
-    total  = len(rows)
+    # itertuples gibt pandas NA als <NA> zurueck — zu None konvertieren
+    def to_row(t):
+        return tuple(None if (v is pd.NA or (isinstance(v, float) and v != v)) else v
+                     for v in t)
+
+    total  = len(df)
     loaded = 0
     with conn.cursor() as cur:
+        rows = [to_row(r) for r in df.itertuples(index=False, name=None)]
         for i in range(0, total, BATCH_SIZE):
             execute_values(cur, sql, rows[i:i + BATCH_SIZE])
-            loaded += len(rows[i:i + BATCH_SIZE])
+            loaded += min(BATCH_SIZE, total - i)
     conn.commit()
     print(f"  [OK] {table}: {loaded:,} Zeilen geladen")
 
@@ -289,6 +295,8 @@ def load_player_match_stats(conn):
     if df.empty:
         print("  [SKIP] player_match_stats — keine Daten"); return
     df = df.drop_duplicates(subset=["player_id", "match_id"])
+    # Fix: float64 → Int64 (nullable) damit psycopg2 int/None statt float sendet
+    df = cast_int_cols(df, PMS_INT_COLS)
     update_cols = [c for c in df.columns if c not in ("player_id", "match_id")]
     upsert(conn, "player_match_stats", df, ["player_id", "match_id"], update_cols)
 
