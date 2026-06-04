@@ -304,7 +304,6 @@ def compute_score(row: dict, pos_group: str, peer_percentiles: dict) -> tuple:
 
 # ------------------------------------------------------------------ Hauptberechnung
 def calculate_scores(conn):
-    # Alle Spieler laden die globales Mindestminimum erfullen
     global_min = min(MIN_MINUTES_BY_POS.values())
     with conn.cursor() as cur:
         cur.execute("""
@@ -325,7 +324,7 @@ def calculate_scores(conn):
     from collections import defaultdict
     import json
 
-    # Positionsgruppe zuweisen und positionsspezifischen Threshold pruefen
+    # Positionsgruppe zuweisen + positionsspezifischen Threshold pruefen
     groups = defaultdict(list)
     skipped = 0
     for row in rows:
@@ -342,6 +341,20 @@ def calculate_scores(conn):
     for pg, min_m in sorted(MIN_MINUTES_BY_POS.items()):
         count = sum(len(v) for (_, g), v in groups.items() if g == pg)
         print(f"    {pg:<10} >= {min_m} min  -> {count} Spieler")
+
+    # --- Alte Scores der betroffenen Saisons loeschen ---
+    # Verhindert, dass Spieler die den Threshold nicht mehr erfuellen
+    # (z.B. wegen erhoehtem GK-Minimum) als veraltete Eintraege stehen bleiben.
+    affected_seasons = list({season_id for (season_id, _) in groups.keys()})
+    if affected_seasons:
+        with conn.cursor() as cur:
+            cur.execute(
+                "DELETE FROM player_scores WHERE season_id = ANY(%s)",
+                (affected_seasons,)
+            )
+        deleted = cur.rowcount if hasattr(cur, 'rowcount') else '?'
+        conn.commit()
+        print(f"  Alte Scores geloescht fuer Saisons: {affected_seasons}")
 
     ALL_METRICS = [
         "goals_per90", "assists_per90", "xg_per90", "xa_per90",
