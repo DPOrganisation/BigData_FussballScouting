@@ -6,18 +6,13 @@ Berechnet positionsspezifische Scouting Scores (0-100) pro Spieler & Saison.
 
 Pipeline:
   1. Erstellt/refresht Materialized View `player_season_stats`
-     (aggregierte, per-90-normalisierte Stats)
-  2. Berechnet Percentile Ranks je Positionsgruppe
+  2. Berechnet Percentile Ranks je Positionsgruppe (gegen Peers mit genuegend Minuten)
   3. Berechnet gewichteten Scouting Score 0-100
   4. Schreibt Ergebnis in Tabelle `player_scores`
 
-Fallback-Strategie:
-  - Metriken mit xG-Daten (xg_per90, xa_per90) haben Gewicht nur wenn
-    xG fuer >= 40% der Spiele vorhanden ist.
-    Andernfalls wird das Gewicht auf Shots bzw. Key Passes umverteilt.
-  - Mindestminuten: MIN_MINUTES (270 = 3 volle Spiele)
-  - goals_conceded nicht in player_match_stats verfuegbar;
-    GK-Score basiert auf saves_per90 + avg_rating.
+Mindestminuten je Positionsgruppe (MIN_MINUTES_BY_POS):
+  GK       : 900  (ca. 10 volle Spiele - Small-Sample-Schutz)
+  Alle anderen: 270  (3 volle Spiele)
 
 Start:
     python3 analytics/scouting_score.py
@@ -43,7 +38,17 @@ PG_DB   = os.getenv("POSTGRES_DB",   "scouting")
 PG_USER = os.getenv("POSTGRES_USER",  "scouting")
 PG_PASS = os.getenv("POSTGRES_PASSWORD", "scouting")
 
-MIN_MINUTES = 270  # Mindestminuten fuer Score-Berechnung
+# Positionsspezifische Mindestminuten
+MIN_MINUTES_BY_POS = {
+    "GK":       900,   # ~10 Spiele - verhindert Small-Sample-Ausreisser
+    "DEF_CEN":  270,
+    "DEF_WIDE": 270,
+    "MID_DEF":  270,
+    "MID_CEN":  270,
+    "MID_OFF":  270,
+    "FWD":      270,
+}
+MIN_MINUTES_DEFAULT = 270
 
 # ------------------------------------------------------------------ Positionsgruppen
 POS_MAP = {
@@ -57,7 +62,6 @@ POS_MAP = {
 }
 
 # ------------------------------------------------------------------ Gewichte
-# Format: { metrik: (gewicht_mit_xg, gewicht_ohne_xg) }
 WEIGHTS = {
     "FWD": {
         "goals_per90":      (0.25, 0.30),
@@ -300,6 +304,8 @@ def compute_score(row: dict, pos_group: str, peer_percentiles: dict) -> tuple:
 
 # ------------------------------------------------------------------ Hauptberechnung
 def calculate_scores(conn):
+    # Alle Spieler laden die globales Mindestminimum erfullen
+    global_min = min(MIN_MINUTES_BY_POS.values())
     with conn.cursor() as cur:
         cur.execute("""
             SELECT player_id, season_id, player_name, team_name, position,
@@ -312,20 +318,30 @@ def calculate_scores(conn):
                    shots_on_target_pct, avg_rating
             FROM player_season_stats
             WHERE total_minutes >= %s
-        """, (MIN_MINUTES,))
+        """, (global_min,))
         cols = [d[0] for d in cur.description]
         rows = [dict(zip(cols, r)) for r in cur.fetchall()]
-
-    print(f"  Spieler mit >= {MIN_MINUTES} Minuten: {len(rows)}")
 
     from collections import defaultdict
     import json
 
+    # Positionsgruppe zuweisen und positionsspezifischen Threshold pruefen
     groups = defaultdict(list)
+    skipped = 0
     for row in rows:
         pg = map_position(row["position"])
         row["pos_group"] = pg
+        threshold = MIN_MINUTES_BY_POS.get(pg, MIN_MINUTES_DEFAULT)
+        if row["total_minutes"] < threshold:
+            skipped += 1
+            continue
         groups[(row["season_id"], pg)].append(row)
+
+    total_qualified = sum(len(v) for v in groups.values())
+    print(f"  Qualifizierte Spieler: {total_qualified}  (gefiltert wegen pos. Threshold: {skipped})")
+    for pg, min_m in sorted(MIN_MINUTES_BY_POS.items()):
+        count = sum(len(v) for (_, g), v in groups.items() if g == pg)
+        print(f"    {pg:<10} >= {min_m} min  -> {count} Spieler")
 
     ALL_METRICS = [
         "goals_per90", "assists_per90", "xg_per90", "xa_per90",
@@ -346,10 +362,8 @@ def calculate_scores(conn):
                 row["team_name"], row["position"], row["pos_group"],
                 row["total_minutes"], row["matches_played"], row["has_xg"],
                 score, json.dumps(details),
-                # computed_at wird weggelassen -> DB setzt DEFAULT NOW()
             ))
 
-    # 11 Spalten im Tupel, 11 im INSERT (ohne computed_at)
     sql = """
         INSERT INTO player_scores
             (player_id, season_id, player_name, team_name, position, pos_group,
@@ -441,7 +455,7 @@ def main():
 
     conn.close()
     print(f"\n{'=' * 60}")
-    print("Fertig! Naechster Schritt: API-Endpunkt /scores oder Form-Index")
+    print("Fertig! Naechster Schritt: python3 api/scores.py")
     print("=" * 60)
 
 
