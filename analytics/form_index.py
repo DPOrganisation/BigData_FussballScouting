@@ -182,7 +182,7 @@ def calculate_form(conn, season_id: int):
                 pms.player_id,
                 p.name           AS player_name,
                 p.team_name,
-                m.match_date,
+                m.event_date,
                 pms.minutes_played,
                 pms.goals,
                 pms.assists,
@@ -199,7 +199,7 @@ def calculate_form(conn, season_id: int):
             JOIN matches  m USING (match_id)
             WHERE m.season_id = %s
               AND pms.minutes_played >= %s
-            ORDER BY pms.player_id, m.match_date DESC
+            ORDER BY pms.player_id, m.event_date DESC
         """, (season_id, MIN_MINUTES_PER_MATCH))
         cols = [d[0] for d in cur.description]
         all_rows = [dict(zip(cols, r)) for r in cur.fetchall()]
@@ -257,7 +257,7 @@ def calculate_form(conn, season_id: int):
             f10,
             trend,
             len(last_10),
-            first["match_date"],
+            first["event_date"],
         ))
 
     sql = """
