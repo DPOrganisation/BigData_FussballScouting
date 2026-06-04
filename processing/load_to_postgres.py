@@ -9,7 +9,7 @@ Voraussetzungen:
     pip install pandas pyarrow psycopg2-binary python-dotenv
 
 Start:
-    python processing/load_to_postgres.py
+    python3 processing/load_to_postgres.py
 
 Umgebungsvariablen (.env oder Shell):
     POSTGRES_HOST      (default: localhost)
@@ -52,6 +52,9 @@ PG_PASS = os.getenv("POSTGRES_PASSWORD", "scouting")
 
 BATCH_SIZE = 2000
 
+# INTEGER-Spalten in player_match_stats die gecasted werden muessen
+# Pandas liest sie als float64 (wegen NaN), psycopg2 schickt sie dann
+# als Python-float was Postgres als out-of-range ablehnt.
 PMS_INT_COLS = [
     "minutes_played", "goals", "assists", "shots", "shots_on_target",
     "passes", "accurate_passes", "key_passes", "crosses", "long_balls",
@@ -190,7 +193,6 @@ def init_schema(conn):
 
 # ------------------------------------------------------------------ Parquet lesen
 def read_parquet_dir(path: Path) -> pd.DataFrame:
-    """Liest ein Parquet-Verzeichnis (auch partitioniert) als DataFrame."""
     if not path.exists():
         return pd.DataFrame()
     parts = list(path.rglob("*.parquet"))
@@ -200,7 +202,6 @@ def read_parquet_dir(path: Path) -> pd.DataFrame:
 
 
 def read_partitioned_parquet(base: Path) -> pd.DataFrame:
-    """Liest mehrere Saison-Unterordner und konkateniert sie."""
     frames = []
     if not base.exists():
         return pd.DataFrame()
@@ -233,80 +234,90 @@ def py_val(v):
     return v
 
 
+# ------------------------------------------------------------------ Typ-Cast Helper
+def cast_int_cols(df: pd.DataFrame, cols: list) -> pd.DataFrame:
+    """
+    Castet float64-Spalten (entstanden durch NaN in int-Feldern) zurueck
+    auf pandas Int64 (nullable integer). psycopg2 schickt dann Python int
+    oder None statt float an Postgres.
+    """
+    for col in cols:
+        if col in df.columns:
+            df[col] = pd.to_numeric(df[col], errors="coerce").astype("Int64")
+    return df
+
+
 # ------------------------------------------------------------------ Upsert-Helper
 def upsert(conn, table: str, df: pd.DataFrame, conflict_cols: list, update_cols: list):
     if df.empty:
         print(f"  [SKIP] {table} — keine Daten")
         return
 
-    # NaN → None fuer psycopg2
+    # NaN/NA → None fuer psycopg2
+    # pandas Int64 NA wird automatisch zu None beim itertuples()
     df = df.where(pd.notna(df), other=None)
 
-    cols      = list(df.columns)
-    rows      = [tuple(r) for r in df.itertuples(index=False, name=None)]
-    conflict  = ", ".join(conflict_cols)
-    updates   = ", ".join(f"{c} = EXCLUDED.{c}" for c in update_cols)
-    sql       = (
+    cols     = list(df.columns)
+    conflict = ", ".join(conflict_cols)
+    updates  = ", ".join(f"{c} = EXCLUDED.{c}" for c in update_cols)
+    sql      = (
         f"INSERT INTO {table} ({', '.join(cols)}) VALUES %s "
         f"ON CONFLICT ({conflict}) DO UPDATE SET {updates}"
     )
 
-    total = len(rows)
+    # itertuples gibt pandas NA als <NA> zurueck — zu None konvertieren
+    def to_row(t):
+        return tuple(None if (v is pd.NA or (isinstance(v, float) and v != v)) else v
+                     for v in t)
+
+    total  = len(df)
     loaded = 0
     with conn.cursor() as cur:
+        rows = [to_row(r) for r in df.itertuples(index=False, name=None)]
         for i in range(0, total, BATCH_SIZE):
-            batch = rows[i:i + BATCH_SIZE]
-            execute_values(cur, sql, batch)
-            loaded += len(batch)
+            execute_values(cur, sql, rows[i:i + BATCH_SIZE])
+            loaded += min(BATCH_SIZE, total - i)
     conn.commit()
     print(f"  [OK] {table}: {loaded:,} Zeilen geladen")
 
 
-# ------------------------------------------------------------------ Loader-Funktionen
+# ------------------------------------------------------------------ Loader
 def load_players(conn):
     df = read_parquet_dir(CURATED / "players")
     if df.empty:
-        print("  [SKIP] players — keine Daten")
-        return
-    update_cols = [c for c in df.columns if c != "player_id"]
-    upsert(conn, "players", df, ["player_id"], update_cols)
+        print("  [SKIP] players — keine Daten"); return
+    upsert(conn, "players", df, ["player_id"], [c for c in df.columns if c != "player_id"])
 
 
 def load_teams(conn):
     df = read_parquet_dir(CURATED / "teams")
     if df.empty:
-        print("  [SKIP] teams — keine Daten")
-        return
-    update_cols = [c for c in df.columns if c != "team_id"]
-    upsert(conn, "teams", df, ["team_id"], update_cols)
+        print("  [SKIP] teams — keine Daten"); return
+    upsert(conn, "teams", df, ["team_id"], [c for c in df.columns if c != "team_id"])
 
 
 def load_standings(conn):
     df = read_parquet_dir(CURATED / "standings")
     if df.empty:
-        print("  [SKIP] standings — keine Daten")
-        return
-    update_cols = [c for c in df.columns if c != "team_id"]
-    upsert(conn, "standings", df, ["team_id"], update_cols)
+        print("  [SKIP] standings — keine Daten"); return
+    upsert(conn, "standings", df, ["team_id"], [c for c in df.columns if c != "team_id"])
 
 
 def load_matches(conn):
     df = read_partitioned_parquet(CURATED / "matches")
     if df.empty:
-        print("  [SKIP] matches — keine Daten")
-        return
-    # Deduplizieren (mehrere Saisons koennen gleiche match_id haben)
+        print("  [SKIP] matches — keine Daten"); return
     df = df.drop_duplicates(subset=["match_id"])
-    update_cols = [c for c in df.columns if c != "match_id"]
-    upsert(conn, "matches", df, ["match_id"], update_cols)
+    upsert(conn, "matches", df, ["match_id"], [c for c in df.columns if c != "match_id"])
 
 
 def load_player_match_stats(conn):
     df = read_partitioned_parquet(CURATED / "player_match_stats")
     if df.empty:
-        print("  [SKIP] player_match_stats — keine Daten")
-        return
+        print("  [SKIP] player_match_stats — keine Daten"); return
     df = df.drop_duplicates(subset=["player_id", "match_id"])
+    # Fix: float64 → Int64 (nullable) damit psycopg2 int/None statt float sendet
+    df = cast_int_cols(df, PMS_INT_COLS)
     update_cols = [c for c in df.columns if c not in ("player_id", "match_id")]
     upsert(conn, "player_match_stats", df, ["player_id", "match_id"], update_cols)
 
@@ -318,14 +329,13 @@ def main():
     print(f"Ziel: {PG_USER}@{PG_HOST}:{PG_PORT}/{PG_DB}")
     print("=" * 60)
 
-    # Warten bis Postgres bereit ist (max 30s)
     print("\nVerbinde mit PostgreSQL ...")
     for attempt in range(1, 7):
         try:
             conn = get_conn()
             print(f"  [OK] Verbunden (Versuch {attempt})")
             break
-        except psycopg2.OperationalError as e:
+        except psycopg2.OperationalError:
             print(f"  [WAIT] Postgres nicht bereit, warte 5s ... ({attempt}/6)")
             time.sleep(5)
     else:
