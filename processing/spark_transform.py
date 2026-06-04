@@ -147,6 +147,11 @@ def transform_standings():
 def transform_events(season_id: str):
     season_dir = RAW / "seasons" / season_id
     df = load_json(season_dir / "event_details_full.json")
+
+    if len(df.columns) == 0 or "id" not in df.columns:
+        print(f"  [SKIP] events season {season_id} \u2014 leer")
+        return
+
     (
         df.select(
             col("id").cast("long").alias("match_id"),
