@@ -129,7 +129,6 @@ WEIGHTS = {
         "xa_per90":             (0.05, 0.00),
         "avg_rating":           (0.05, 0.00),
     },
-    # goals_conceded nicht verfuegbar -> Score rein auf saves + rating
     "GK": {
         "saves_per90":  (0.55, 0.65),
         "avg_rating":   (0.45, 0.35),
@@ -286,8 +285,8 @@ def compute_score(row: dict, pos_group: str, peer_percentiles: dict) -> tuple:
     score   = 0.0
     details = {}
     for metric, w in active_weights.items():
-        pct    = peer_percentiles[metric]
-        norm_w = w / total_weight
+        pct     = peer_percentiles[metric]
+        norm_w  = w / total_weight
         contrib = norm_w * pct
         score  += contrib
         details[metric] = {
@@ -347,12 +346,14 @@ def calculate_scores(conn):
                 row["team_name"], row["position"], row["pos_group"],
                 row["total_minutes"], row["matches_played"], row["has_xg"],
                 score, json.dumps(details),
+                # computed_at wird weggelassen -> DB setzt DEFAULT NOW()
             ))
 
+    # 11 Spalten im Tupel, 11 im INSERT (ohne computed_at)
     sql = """
         INSERT INTO player_scores
             (player_id, season_id, player_name, team_name, position, pos_group,
-             total_minutes, matches_played, has_xg, scouting_score, score_details, computed_at)
+             total_minutes, matches_played, has_xg, scouting_score, score_details)
         VALUES %s
         ON CONFLICT (player_id, season_id) DO UPDATE SET
             player_name    = EXCLUDED.player_name,
