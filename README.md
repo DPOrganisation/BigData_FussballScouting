@@ -13,8 +13,8 @@ Fussball-API ──► Raw JSON ──► Spark Batch ──► Curated Parquet 
 Event-Generator ──► Kafka ──► Spark Streaming ──────────┤
                                                         ▼
                                                   PostgreSQL
-                                                 /    |    \
-                                          Superset  Grafana  KI-Agent
+                                                     |    \
+                                                Grafana  KI-Agent
 ```
 
 ---
