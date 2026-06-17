@@ -73,12 +73,12 @@ services:
     image: provectuslabs/kafka-ui:v0.7.2
     container_name: scouting-kafka-ui
     ports:
-      - "8080:8080"
+      - "8081:8080"
     depends_on:
       - kafka
     environment:
       KAFKA_CLUSTERS_0_NAME: local
-      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:29092
 
   # ---- PostgreSQL (Serving Layer) ----
   postgres:
