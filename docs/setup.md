@@ -72,7 +72,8 @@ Das Skript erledigt der Reihe nach:
 | 4 | Scouting-Scores + `player_season_stats`-View | `analytics/scouting_score.py` |
 | 5 | Form-Index | `analytics/form_index.py` |
 | 6 | Similarity-Scores | `analytics/similarity_score.py` |
-| 7 | Grafana einrichten (Datasource-UID setzen, Dashboard laden) | `tools/grafana_setup.py` |
+| 7 | MinIO-Buckets anlegen & mit `raw`/`curated` befüllen | `processing/minio_sync.py` |
+| 8 | Grafana einrichten (Datasource-UID setzen, Dashboard laden) | `tools/grafana_setup.py` |
 
 Jeder Schritt startet **nur, wenn der vorherige erfolgreich war**. Bricht ein
 Schritt ab, stoppt die Pipeline mit einer klaren Fehlermeldung.
@@ -86,9 +87,10 @@ Schritt ab, stoppt die Pipeline mit einer klaren Fehlermeldung.
 ```bash
 python run_pipeline.py --force          # Rohdaten komplett neu laden
 python run_pipeline.py --no-docker      # Docker-Stack läuft schon -> Schritt 0 überspringen
+python run_pipeline.py --skip-minio     # MinIO-Upload auslassen
 python run_pipeline.py --skip-grafana   # Grafana-Schritt auslassen
 python run_pipeline.py --from score      # Ab einem Schritt wieder einsteigen
-                                        # (fetch|spark|postgres|score|form|similarity|grafana)
+                                        # (fetch|spark|postgres|score|form|similarity|minio|grafana)
 ```
 
 ---
@@ -150,10 +152,29 @@ Kontrolle über die Kafka UI: http://localhost:8081
 
 ---
 
+## 8. MinIO — Object Storage (Lakehouse)
+
+Läuft **vollautomatisch** als Schritt 7 der Pipeline (`processing/minio_sync.py`):
+
+- Legt die Buckets `scouting-raw` und `scouting-curated` an, falls sie fehlen.
+- Lädt die lokalen Daten hoch — `data/raw/` → `scouting-raw`,
+  `data/curated/` → `scouting-curated` (Verzeichnisstruktur bleibt als
+  Objekt-Schlüssel erhalten).
+- Idempotent: bereits vorhandene, unveränderte Objekte werden übersprungen.
+
+Manuell aufrufbar: `python processing/minio_sync.py`.
+Buckets/Objekte einsehen: http://localhost:9001 (minioadmin / minioadmin).
+
+> Bucket-Namen und Zugang sind über `.env` konfigurierbar
+> (`MINIO_BUCKET_RAW`, `MINIO_BUCKET_CURATED`, `MINIO_ENDPOINT`, …).
+
+---
+
 ## Datenfluss / Verzeichnisse
 
 ```
 Bzzoiro API ──► data/raw/bundesliga/ ──► (Spark) ──► data/curated/ ──► PostgreSQL ──► API + Grafana
+                       └───────────────────────────────────┴──► MinIO (scouting-raw / scouting-curated)
 ```
 
 ```
