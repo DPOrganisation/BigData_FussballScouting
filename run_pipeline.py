@@ -15,7 +15,8 @@ Ablauf:
     4. analytics/scouting_score.py        Scores + player_season_stats View
     5. analytics/form_index.py            Form-Index   (braucht player_scores)
     6. analytics/similarity_score.py      Ähnlichkeit  (braucht player_season_stats)
-    7. Grafana einrichten (Datasource-UID im Dashboard setzen + verifizieren)
+    7. processing/minio_sync.py           Buckets anlegen + raw/curated hochladen
+    8. Grafana einrichten (Datasource-UID im Dashboard setzen + verifizieren)
 
 Wichtig zur Reihenfolge: scouting_score.py MUSS vor form_index.py und
 similarity_score.py laufen — die beiden lesen Tabellen/Views, die
@@ -27,10 +28,11 @@ automatisch gestartet — die fertigen Befehle werden am Ende ausgegeben.
 
 Flags:
     --no-docker        Schritt 0 überspringen (Stack läuft bereits)
+    --skip-minio       MinIO-Sync überspringen
     --skip-grafana     Grafana-Einrichtung überspringen
     --force            Rohdaten neu laden (an fetch_bundesliga durchreichen)
     --from <step>      Ab diesem Schritt starten
-                       (fetch|spark|postgres|score|form|similarity|grafana)
+                       (fetch|spark|postgres|score|form|similarity|minio|grafana)
 """
 
 from __future__ import annotations
@@ -61,7 +63,7 @@ STEPS = [
     ("form",       "Form-Index berechnen",          "analytics/form_index.py", []),
     ("similarity", "Similarity-Scores berechnen",   "analytics/similarity_score.py", []),
 ]
-STEP_KEYS = [s[0] for s in STEPS] + ["grafana"]
+STEP_KEYS = [s[0] for s in STEPS] + ["minio", "grafana"]
 
 
 # --------------------------------------------------------------------- Helpers
@@ -164,8 +166,17 @@ def stage_docker() -> None:
     wait_for_grafana()  # nicht blockierend kritisch — nur Hinweis bei Timeout
 
 
+def stage_minio() -> None:
+    banner("▶  Schritt 7 — MinIO-Buckets befüllen (raw + curated)")
+    rc = subprocess.run([PY, str(REPO_ROOT / "processing" / "minio_sync.py")],
+                        cwd=REPO_ROOT).returncode
+    if rc != 0:
+        print("[WARN] MinIO-Sync fehlgeschlagen — Pipeline läuft weiter "
+              "(MinIO ist für DB/Dashboard nicht kritisch).")
+
+
 def stage_grafana() -> None:
-    banner("▶  Schritt 7 — Grafana einrichten")
+    banner("▶  Schritt 8 — Grafana einrichten")
     # Datei (neu) schreiben + per API verifizieren
     subprocess.run([PY, str(REPO_ROOT / "tools" / "grafana_setup.py"), "--verify"],
                    cwd=REPO_ROOT)
@@ -187,6 +198,8 @@ def main():
         description="End-to-End Setup der Bundesliga-Scouting-Pipeline.")
     parser.add_argument("--no-docker", action="store_true",
                         help="Docker-Stack nicht starten (läuft bereits).")
+    parser.add_argument("--skip-minio", action="store_true",
+                        help="MinIO-Sync überspringen.")
     parser.add_argument("--skip-grafana", action="store_true",
                         help="Grafana-Einrichtung überspringen.")
     parser.add_argument("--force", action="store_true",
@@ -205,12 +218,11 @@ def main():
 
     # Ab welchem Schritt starten?
     start_idx = 0
+    run_minio = not args.skip_minio and args.from_step != "grafana"
     run_grafana = not args.skip_grafana
     if args.from_step:
-        if args.from_step == "grafana":
-            start_idx = len(STEPS)  # nur Grafana
-        else:
-            start_idx = STEP_KEYS.index(args.from_step)
+        # minio/grafana liegen hinter den Batch-Schritten -> keine Batch-Schritte
+        start_idx = min(STEP_KEYS.index(args.from_step), len(STEPS))
 
     t0 = time.time()
 
@@ -228,7 +240,11 @@ def main():
             step_args.append("--force")
         run_step(name, script, step_args)
 
-    # Schritt 7 — Grafana
+    # Schritt 7 — MinIO (nicht kritisch)
+    if run_minio:
+        stage_minio()
+
+    # Schritt 8 — Grafana
     if run_grafana:
         stage_grafana()
 
