@@ -289,7 +289,6 @@ def main():
 
     print(f"\n{'=' * 60}")
     print(f"Fertig! Kuratierte Tabellen unter: {CURATED}")
-    print("Naechster Schritt: Tabellen nach PostgreSQL laden (Serving Layer)")
     print("=" * 60)
 
     spark.stop()

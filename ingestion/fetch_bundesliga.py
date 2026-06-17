@@ -456,7 +456,6 @@ def main():
 
     print(f"\n{'=' * 60}")
     print(f"Fertig! Rohdaten unter: {OUTPUT_ROOT}")
-    print(f"Naechster Schritt: Spark-Job ausfuehren (siehe docs/setup.md)")
 
     print_gap_report()
 

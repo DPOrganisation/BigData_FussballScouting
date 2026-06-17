@@ -330,7 +330,6 @@ def main():
 
     print(f"\n{'=' * 60}")
     print("Fertig! Daten sind in PostgreSQL verfuegbar.")
-    print("Naechster Schritt: Scouting Scores & KPIs berechnen")
     print("=" * 60)
 
 

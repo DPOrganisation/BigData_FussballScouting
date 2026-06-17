@@ -341,8 +341,6 @@ def main():
     show_top_form(conn, season_id)
 
     conn.close()
-    print(f"\n{'=' * 60}")
-    print("Fertig! Naechster Schritt: python3 api/form.py")
     print("=" * 60)
 
 
