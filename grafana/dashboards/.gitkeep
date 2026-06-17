@@ -1,0 +1,2 @@
+# Zielordner für das generierte Scouting-Dashboard (scouting-panel.json).
+# Wird von tools/grafana_setup.py befüllt und in Grafana gemountet.

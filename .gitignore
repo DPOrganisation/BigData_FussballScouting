@@ -4,6 +4,9 @@
 # Rohdaten (zu groß für Git, liegen lokal oder in MinIO)
 data/
 
+# Generiertes Grafana-Dashboard (wird von tools/grafana_setup.py erzeugt)
+grafana/dashboards/*.json
+
 # Python
 __pycache__/
 *.py[cod]

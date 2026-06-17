@@ -1,0 +1,23 @@
+# Grafana Datasource Provisioning — PostgreSQL (Serving Layer)
+# ============================================================
+# Wird beim Grafana-Start automatisch geladen (gemountet nach
+# /etc/grafana/provisioning/datasources). Die feste UID muss mit der UID
+# übereinstimmen, die tools/grafana_setup.py ins Dashboard schreibt.
+apiVersion: 1
+
+datasources:
+  - name: Scouting Postgres
+    uid: scouting_postgres
+    type: grafana-postgresql-datasource
+    access: proxy
+    # 'postgres' = Service-Name im docker-compose-Netz (NICHT localhost)
+    url: postgres:5432
+    user: scouting
+    isDefault: true
+    editable: true
+    jsonData:
+      database: scouting
+      sslmode: disable
+      postgresVersion: 1600
+    secureJsonData:
+      password: scouting

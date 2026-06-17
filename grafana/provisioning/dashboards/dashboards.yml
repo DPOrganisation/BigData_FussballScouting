@@ -1,0 +1,17 @@
+# Grafana Dashboard Provisioning — File Provider
+# ==============================================
+# Lädt alle Dashboard-JSONs aus /var/lib/grafana/dashboards.
+# Dort legt tools/grafana_setup.py das Scouting-Dashboard mit korrigierter
+# Datasource-UID ab. Der Provider überwacht den Ordner (updateIntervalSeconds).
+apiVersion: 1
+
+providers:
+  - name: Scouting
+    orgId: 1
+    type: file
+    disableDeletion: false
+    allowUiUpdates: true
+    updateIntervalSeconds: 30
+    options:
+      path: /var/lib/grafana/dashboards
+      foldersFromFilesStructure: false

@@ -20,7 +20,7 @@ services:
 
   # ---- MinIO (Lokaler Lakehouse Object Storage) ----
   minio:
-    image: minio/minio:latest
+    image: minio/minio:RELEASE.2025-09-07T16-13-09Z
     container_name: scouting-minio
     ports:
       - "9000:9000"
@@ -44,6 +44,9 @@ services:
     environment:
       ZOOKEEPER_CLIENT_PORT: 2181
       ZOOKEEPER_TICK_TIME: 2000
+    volumes:
+      - zookeeper_data:/var/lib/zookeeper/data
+      - zookeeper_log:/var/lib/zookeeper/log
 
   # ---- Kafka (Streaming Ingestion) ----
   kafka:
@@ -56,21 +59,26 @@ services:
     environment:
       KAFKA_BROKER_ID: 1
       KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:9092
+      KAFKA_LISTENERS: INTERNAL://0.0.0.0:29092,EXTERNAL://0.0.0.0:9092
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:29092,EXTERNAL://localhost:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+    volumes:
+      - kafka_data:/var/lib/kafka/data
 
   # ---- Kafka UI (Monitoring) ----
   kafka-ui:
-    image: provectuslabs/kafka-ui:latest
+    image: provectuslabs/kafka-ui:v0.7.2
     container_name: scouting-kafka-ui
     ports:
-      - "8080:8080"
+      - "8081:8080"
     depends_on:
       - kafka
     environment:
       KAFKA_CLUSTERS_0_NAME: local
-      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:29092
 
   # ---- PostgreSQL (Serving Layer) ----
   postgres:
@@ -90,25 +98,9 @@ services:
       timeout: 5s
       retries: 5
 
-  # ---- Apache Superset (Analytics Dashboards) ----
-  superset:
-    image: apache/superset:latest
-    container_name: scouting-superset
-    ports:
-      - "8088:8088"
-    depends_on:
-      - postgres
-    environment:
-      SUPERSET_SECRET_KEY: supersetsecretkey
-    command: >
-      sh -c "superset db upgrade &&
-             superset fab create-admin --username admin --firstname Admin --lastname User --email admin@scouting.local --password admin &&
-             superset init &&
-             superset run -h 0.0.0.0 -p 8088"
-
   # ---- Grafana (Monitoring / Pipeline Health) ----
   grafana:
-    image: grafana/grafana:latest
+    image: grafana/grafana:13.1.0-25893932881
     container_name: scouting-grafana
     ports:
       - "3000:3000"
@@ -117,8 +109,14 @@ services:
       GF_SECURITY_ADMIN_PASSWORD: admin
     volumes:
       - grafana_data:/var/lib/grafana
+      # Auto-Provisioning: Datasource + Dashboard werden beim Start geladen
+      - ./grafana/provisioning:/etc/grafana/provisioning
+      - ./grafana/dashboards:/var/lib/grafana/dashboards
 
 volumes:
   minio_data:
+  zookeeper_data:
+  zookeeper_log:
+  kafka_data:
   postgres_data:
   grafana_data:

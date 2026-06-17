@@ -284,8 +284,6 @@ def main():
 
     conn.close()
     print(f"\n{'=' * 60}")
-    print("Fertig! Naechster Schritt: python3 api/similarity.py")
-    print("=" * 60)
 
 
 if __name__ == "__main__":

@@ -1,17 +1,29 @@
 # Setup-Anleitung — Bundesliga Scouting Plattform
 
+Diese Anleitung beschreibt, wie ihr die komplette Plattform lokal aufsetzt.
+Der gesamte Ablauf ist **automatisiert** — ein einziges Skript
+(`run_pipeline.py`) startet den Docker-Stack, lädt die Daten, berechnet alle
+Scores und richtet Grafana ein.
+
+---
+
 ## Voraussetzungen
 
-- Python 3.11+
-- Docker & Docker Compose
-- Git
+- **Python 3.11+**
+- **Docker & Docker Compose** (`docker compose version` muss funktionieren)
+- **Java 11 oder 17 (JDK)** — wird von **PySpark** (Schritt 2) benötigt.
+  Prüfen mit `java -version`. Ohne Java schlägt die Spark-Transformation fehl.
+  - Arch/Manjaro: `sudo pacman -S jdk17-openjdk`
+  - Debian/Ubuntu: `sudo apt install openjdk-17-jdk`
+  - macOS: `brew install openjdk@17`
+- **Git**
 
 ---
 
 ## 1. Repository klonen & Python-Umgebung
 
 ```bash
-git clone https://github.com/Pavex53/BigData_FussballScouting.git
+git clone https://github.com/DPOrganisation/BigData_FussballScouting.git
 cd BigData_FussballScouting
 
 # Virtuelle Umgebung erstellen
@@ -38,132 +50,164 @@ BZZOIRO_API_TOKEN=DEIN_TOKEN_HIER
 
 Token bekommt ihr unter: https://sports.bzzoiro.com/
 
+> Die übrigen Werte (Postgres `scouting/scouting`, Kafka, MinIO) sind bereits
+> auf die Docker-Defaults gesetzt und müssen normalerweise nicht angepasst werden.
+
 ---
 
-## 3. Alle Services starten (Docker)
+## 3. Alles automatisch aufsetzen — ein Befehl
 
 ```bash
-docker-compose up -d
+python run_pipeline.py
 ```
 
-Das startet:
+Das Skript erledigt der Reihe nach:
 
-| Service      | URL                            | Login         |
+| # | Aktion | Skript |
 |---|---|---|
-| MinIO        | http://localhost:9001           | minioadmin / minioadmin |
-| Kafka UI     | http://localhost:8080           | — |
-| PostgreSQL   | localhost:5432                  | scouting / scouting |
-| Superset     | http://localhost:8088           | admin / admin |
-| Grafana      | http://localhost:3000           | admin / admin |
+| 0 | Docker-Stack starten & auf Postgres/Grafana warten | `docker compose up -d` |
+| 1 | Rohdaten von der API holen | `ingestion/fetch_bundesliga.py` |
+| 2 | Raw → Curated (Parquet) | `processing/spark_transform.py` |
+| 3 | Curated → PostgreSQL | `processing/load_to_postgres.py` |
+| 4 | Scouting-Scores + `player_season_stats`-View | `analytics/scouting_score.py` |
+| 5 | Form-Index | `analytics/form_index.py` |
+| 6 | Similarity-Scores | `analytics/similarity_score.py` |
+| 7 | MinIO-Buckets anlegen & mit `raw`/`curated` befüllen | `processing/minio_sync.py` |
+| 8 | Grafana einrichten (Datasource-UID setzen, Dashboard laden) | `tools/grafana_setup.py` |
 
----
+Jeder Schritt startet **nur, wenn der vorherige erfolgreich war**. Bricht ein
+Schritt ab, stoppt die Pipeline mit einer klaren Fehlermeldung.
 
-## 4. MinIO Bucket anlegen
+> **Wichtig zur Reihenfolge:** `scouting_score.py` läuft **vor** `form_index.py`
+> und `similarity_score.py`. Die beiden lesen die Tabelle `player_scores` bzw.
+> die View `player_season_stats`, die `scouting_score.py` erst erzeugt.
 
-1. Öffne http://localhost:9001
-2. Login: minioadmin / minioadmin
-3. Klicke **Create Bucket**
-4. Name: `scouting-raw`
-5. Noch ein Bucket: `scouting-curated`
-
----
-
-## 5. Batch Ingestion — Rohdaten von API holen
-
-```bash
-python ingestion/fetch_bundesliga.py
-```
-
-Die Rohdaten landen unter `data/raw/bundesliga/`
-
-Struktur:
-```
-data/raw/bundesliga/
-  meta/          <- Liga, Saisons, Standings, Manifest
-  teams/         <- Team-Liste und Detail-Infos
-  players/       <- Alle Spieler pro Team
-  seasons/
-    {id}/        <- Events, Event-Details (Shotmap, xG, Lineups), Player-Stats
-  live/          <- Live-Match-Daten
-  predictions/   <- Match-Vorhersagen
-```
-
----
-
-## 6. Spark Transformation — Raw zu Curated
+### Nützliche Flags
 
 ```bash
-python processing/spark_transform.py
+python run_pipeline.py --force          # Rohdaten komplett neu laden
+python run_pipeline.py --no-docker      # Docker-Stack läuft schon -> Schritt 0 überspringen
+python run_pipeline.py --skip-minio     # MinIO-Upload auslassen
+python run_pipeline.py --skip-grafana   # Grafana-Schritt auslassen
+python run_pipeline.py --from score      # Ab einem Schritt wieder einsteigen
+                                        # (fetch|spark|postgres|score|form|similarity|minio|grafana)
 ```
-
-Das schreibt kuratierte Parquet-Tabellen nach:
-```
-data/curated/
-  players/
-  teams/
-  standings/
-  matches/{season_id}/
-  player_match_stats/{season_id}/
-```
-
-Diese Tabellen sind die Grundlage für:
-- Scouting Score
-- Similarity Score
-- Form Index
-- Talent Radar
 
 ---
 
-## 7. Kafka Streaming — Live Events
+## 4. Dienste & URLs
 
-Erst sicherstellen dass Kafka läuft:
+Nach `docker compose up -d` (bzw. nach Schritt 0) laufen:
+
+| Service      | URL                       | Login                   |
+|---|---|---|
+| Grafana      | http://localhost:3000     | admin / admin           |
+| PostgreSQL   | localhost:5432            | scouting / scouting     |
+| Kafka UI     | http://localhost:8081     | admin / admin                       |
+| MinIO        | http://localhost:9001     | minioadmin / minioadmin |
+| Kafka Broker | localhost:9092            | —                       |
+
+---
+
+## 5. REST-API starten (dauerhafter Dienst)
+
+Die API ist ein **langlaufender Server** und wird vom Setup-Skript bewusst
+**nicht** automatisch gestartet. In einem eigenen Terminal:
+
 ```bash
-docker-compose up -d kafka
+uvicorn api.scores:app --host 0.0.0.0 --port 8001
 ```
 
-Dann Producer starten:
+- Swagger UI:  http://localhost:8001/docs
+- Beispiele:   `/api/scores`, `/api/scores/{player_id}`, `/api/health`
+
+---
+
+## 6. Grafana — Dashboard
+
+Grafana ist **vollautomatisch eingerichtet** (Auto-Provisioning):
+
+- Die PostgreSQL-Datasource wird beim Start aus
+  `grafana/provisioning/datasources/postgres.yml` angelegt — mit der **festen
+  UID `scouting_postgres`**.
+- `tools/grafana_setup.py` schreibt das exportierte Dashboard
+  (`tools/grafana-dashboard-template.json`) so um, dass alle Panels genau auf
+  diese UID zeigen, und legt es unter `grafana/dashboards/scouting-panel.json`
+  ab. Der File-Provider lädt es automatisch.
+
+Einfach http://localhost:3000 öffnen → Dashboard **„Scouting Panel"**.
+
+---
+
+## 7. Kafka Streaming — Live-Events (optional)
+
+Nur bei Live-Spieltagen relevant. In einem eigenen Terminal:
+
 ```bash
 python ingestion/kafka_live_producer.py
 ```
 
-Live-Events werden alle 60 Sekunden in das Topic `bundesliga.live.events` geschrieben.
-Kafka UI zur Kontrolle: http://localhost:8080
+Schreibt Live-Events alle 60 Sekunden in das Topic `bundesliga.live.events`.
+Kontrolle über die Kafka UI: http://localhost:8081
 
 ---
 
-## 8. Superset — Analytics Dashboard
+## 8. MinIO — Object Storage (Lakehouse)
 
-1. Öffne http://localhost:8088 (admin / admin)
-2. Settings → Database Connections → + Database
-3. Wähle PostgreSQL
-4. Connection String: `postgresql://scouting:scouting@postgres:5432/scouting`
-5. Danach können Datasets aus euren kuratierten Tabellen hinzugefügt werden
+Läuft **vollautomatisch** als Schritt 7 der Pipeline (`processing/minio_sync.py`):
+
+- Legt die Buckets `scouting-raw` und `scouting-curated` an, falls sie fehlen.
+- Lädt die lokalen Daten hoch — `data/raw/` → `scouting-raw`,
+  `data/curated/` → `scouting-curated` (Verzeichnisstruktur bleibt als
+  Objekt-Schlüssel erhalten).
+- Idempotent: bereits vorhandene, unveränderte Objekte werden übersprungen.
+
+Manuell aufrufbar: `python processing/minio_sync.py`.
+Buckets/Objekte einsehen: http://localhost:9001 (minioadmin / minioadmin).
+
+> Bucket-Namen und Zugang sind über `.env` konfigurierbar
+> (`MINIO_BUCKET_RAW`, `MINIO_BUCKET_CURATED`, `MINIO_ENDPOINT`, …).
 
 ---
 
-## 9. Grafana — Pipeline Monitoring
-
-1. Öffne http://localhost:3000 (admin / admin)
-2. Configuration → Data Sources → Add PostgreSQL
-3. Host: `postgres:5432`, DB: `scouting`, User: `scouting`, PW: `scouting`
-4. Dashboards für Datenfreshness, Pipeline-Status und Kafka-Monitoring anlegen
-
----
-
-## Typischer Workflow
+## Datenfluss / Verzeichnisse
 
 ```
-1. docker-compose up -d
-2. python ingestion/fetch_bundesliga.py   <- Rohdaten holen
-3. python processing/spark_transform.py  <- Kuratierte Tabellen bauen
-4. Superset / Grafana öffnen             <- Dashboards ansehen
-5. python ingestion/kafka_live_producer.py (optional, nur bei Spieltag)
+Bzzoiro API ──► data/raw/bundesliga/ ──► (Spark) ──► data/curated/ ──► PostgreSQL ──► API + Grafana
+                       └───────────────────────────────────┴──► MinIO (scouting-raw / scouting-curated)
 ```
+
+```
+data/raw/bundesliga/
+  meta/          Liga, Saisons, Standings, Manifest
+  teams/         Team-Liste & Detail-Infos
+  players/       Alle Spieler pro Team
+  seasons/{id}/  Events, Event-Details (Shotmap, xG, Lineups), Player-Stats
+  live/          Live-Match-Daten
+  predictions/   Match-Vorhersagen
+
+data/curated/
+  players/  teams/  standings/
+  matches/{season_id}/
+  player_match_stats/{season_id}/
+```
+
+PostgreSQL-Tabellen (Serving Layer):
+`players`, `teams`, `standings`, `matches`, `player_match_stats`,
+`player_scores`, `player_form`, `player_similarity` sowie die View
+`player_season_stats`.
 
 ---
 
 ## Tipps
 
-- `.env` niemals in Git committen! Nur `.env.example` ist im Repository.
-- `data/` ist in `.gitignore` eingetragen — Rohdaten landen nicht im Repo.
-- Zum Reset aller Docker-Daten: `docker-compose down -v`
+- **Re-Runs sind idempotent.** `fetch_bundesliga.py` überspringt bereits
+  geladene Dateien, das Postgres-Laden und die Analytics nutzen UPSERTs.
+  Ein zweiter `python run_pipeline.py`-Lauf macht also nichts kaputt.
+- **Alles neu laden:** `python run_pipeline.py --force` (ignoriert den
+  Datei-Cache der Ingestion).
+- **Gezielt wieder einsteigen:** Wenn z. B. nur das Postgres-Laden gehakt hat,
+  spart `python run_pipeline.py --from postgres` den langen API-Download.
+- **Logs ansehen:** `docker compose logs -f grafana` (bzw. `postgres`, `kafka`).
+- **`.env` niemals committen!** Nur `.env.example` gehört ins Repo
+  (`.env` und `data/` stehen in `.gitignore`).
