@@ -98,22 +98,6 @@ services:
       timeout: 5s
       retries: 5
 
-  # ---- Apache Superset (Analytics Dashboards) ----
-  superset:
-    image: apache/superset:6.0.0
-    container_name: scouting-superset
-    ports:
-      - "8088:8088"
-    depends_on:
-      - postgres
-    environment:
-      SUPERSET_SECRET_KEY: supersetsecretkey
-    command: >
-      sh -c "superset db upgrade &&
-             superset fab create-admin --username admin --firstname Admin --lastname User --email admin@scouting.local --password admin &&
-             superset init &&
-             superset run -h 0.0.0.0 -p 8088"
-
   # ---- Grafana (Monitoring / Pipeline Health) ----
   grafana:
     image: grafana/grafana:13.1.0-25893932881
@@ -125,6 +109,9 @@ services:
       GF_SECURITY_ADMIN_PASSWORD: admin
     volumes:
       - grafana_data:/var/lib/grafana
+      # Auto-Provisioning: Datasource + Dashboard werden beim Start geladen
+      - ./grafana/provisioning:/etc/grafana/provisioning
+      - ./grafana/dashboards:/var/lib/grafana/dashboards
 
 volumes:
   minio_data:
