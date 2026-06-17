@@ -22,6 +22,7 @@ import os
 import json
 import time
 import threading
+import argparse
 import requests
 from pathlib import Path
 from urllib.parse import urljoin
@@ -141,6 +142,13 @@ def write_json(path: Path, data):
     print(f"  [OK] {path}")
 
 
+def load_json(path: Path) -> dict | list | None:
+    if path.exists():
+        with path.open("r", encoding="utf-8") as f:
+            return json.load(f)
+    return None
+
+
 def parallel_fetch(tasks: list[dict], key_fn, context_prefix: str) -> dict:
     """
     Führt mehrere request_json-Calls parallel aus.
@@ -177,8 +185,14 @@ def parallel_fetch_list(tasks: list[dict], context_prefix: str) -> list:
 
 # ------------------------------------------------------------------ steps
 
-def step_league_meta() -> tuple[dict, list]:
+def step_league_meta(force: bool = False) -> tuple[dict, list]:
     print("\n[1/7] Liga-Metadaten & Saisons ...")
+    if not force:
+        league  = load_json(META_DIR / "league.json")
+        seasons = load_json(META_DIR / "seasons.json")
+        if league and seasons:
+            print("  [CACHE] Bereits vorhanden, überspringe API-Calls.")
+            return league, seasons
     leagues = fetch_paginated("leagues/", context="league_meta/leagues")
     league = next((l for l in leagues if l.get("id") == LEAGUE_ID), None)
     if not league:
@@ -198,8 +212,14 @@ def step_league_meta() -> tuple[dict, list]:
     return league, seasons
 
 
-def step_teams() -> tuple[list, list]:
+def step_teams(force: bool = False) -> tuple[list, list]:
     print("\n[2/7] Teams ...")
+    if not force:
+        teams   = load_json(OUTPUT_ROOT / "teams" / "teams.json")
+        details = load_json(OUTPUT_ROOT / "teams" / "team_details.json")
+        if teams and details:
+            print("  [CACHE] Bereits vorhanden, überspringe API-Calls.")
+            return teams, details
     teams = fetch_paginated("teams/", {"league": LEAGUE_ID}, context="teams/list")
     write_json(OUTPUT_ROOT / "teams" / "teams.json", teams)
 
@@ -215,8 +235,13 @@ def step_teams() -> tuple[list, list]:
     return teams, details
 
 
-def step_players(teams: list) -> list:
+def step_players(teams: list, force: bool = False) -> list:
     print("\n[3/7] Spieler pro Team ...")
+    if not force:
+        all_players = load_json(OUTPUT_ROOT / "players" / "players.json")
+        if all_players:
+            print("  [CACHE] Bereits vorhanden, überspringe API-Calls.")
+            return all_players
     # Teams-Spieler sequentiell (paginiert, Reihenfolge wichtig)
     all_players, seen, by_team = [], set(), {}
     for team in teams:
@@ -233,7 +258,7 @@ def step_players(teams: list) -> list:
     return all_players
 
 
-def step_seasons(seasons: list, teams: list, players: list):
+def step_seasons(seasons: list, teams: list, players: list, force: bool = False):
     print(f"\n[4/7] Events & Player-Stats pro Saison ... ({WORKERS} parallele Threads)")
 
     for season in seasons:
@@ -242,6 +267,9 @@ def step_seasons(seasons: list, teams: list, players: list):
         season_dir = OUTPUT_ROOT / "seasons" / str(sid)
         season_dir.mkdir(parents=True, exist_ok=True)
         print(f"  Saison: {name} (id={sid})")
+        if not force and (season_dir / "event_details_full.json").exists():
+            print(f"  [CACHE] Saison {name} — überspringe (bereits vorhanden)")
+            continue
 
         # Standings
         s = request_json(
@@ -328,14 +356,20 @@ def step_seasons(seasons: list, teams: list, players: list):
         write_json(season_dir / "player_stats_by_player.json", player_stats)
 
 
-def step_live():
+def step_live(force: bool = False):
     print("\n[5/7] Live-Matches ...")
+    if not force and (OUTPUT_ROOT / "live" / "live.json").exists():
+        print("  [CACHE] Bereits vorhanden, überspringe API-Calls.")
+        return
     live = fetch_paginated("live/", {"tz": TZ, "full": "true"}, context="live/matches")
     write_json(OUTPUT_ROOT / "live" / "live.json", live)
 
 
-def step_predictions():
+def step_predictions(force: bool = False):
     print("\n[6/7] Predictions ...")
+    if not force and (OUTPUT_ROOT / "predictions" / "predictions.json").exists():
+        print("  [CACHE] Bereits vorhanden, überspringe API-Calls.")
+        return
     preds = fetch_paginated(
         "predictions/",
         {"league": LEAGUE_ID, "tz": TZ},
@@ -402,17 +436,22 @@ def print_gap_report():
 # ------------------------------------------------------------------ main
 
 def main():
+    parser = argparse.ArgumentParser(description="Bundesliga Batch Ingestion — Bzzoiro Sports Data API")
+    parser.add_argument("--force", action="store_true", help="Alle Daten neu laden, auch wenn bereits vorhanden")
+    args = parser.parse_args()
+    force = args.force
+
     print("=" * 60)
     print("Bundesliga Batch Ingestion — Bzzoiro Sports Data API")
-    print(f"Konfiguration: WORKERS={WORKERS}, SLEEP={SLEEP}s, MAX_RETRIES={MAX_RETRIES}")
+    print(f"Konfiguration: WORKERS={WORKERS}, SLEEP={SLEEP}s, MAX_RETRIES={MAX_RETRIES}, FORCE={force}")
     print("=" * 60)
 
-    league, seasons = step_league_meta()
-    teams, _        = step_teams()
-    players         = step_players(teams)
-    step_seasons(seasons, teams, players)
-    step_live()
-    step_predictions()
+    league, seasons = step_league_meta(force)
+    teams, _        = step_teams(force)
+    players         = step_players(teams, force)
+    step_seasons(seasons, teams, players, force)
+    step_live(force)
+    step_predictions(force)
     step_manifest(seasons, teams, players)
 
     print(f"\n{'=' * 60}")
