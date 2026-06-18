@@ -129,15 +129,18 @@ Topic `bundesliga.live.events`, Kontrolle über die Kafka UI (http://localhost:8
 
 ---
 
-## KI-Agent (Text-to-SQL)
+## KI-Agent (Text-to-SQL, optional)
 
-Der Agent übersetzt natürlichsprachige Befehle direkt in SQL-Abfragen auf PostgreSQL — ohne externes LLM, vollständig lokal, read-only.
+`agent/scout_agent.py` übersetzt natürlichsprachige Scouting-Befehle regelbasiert
+in SQL-Abfragen auf PostgreSQL — **ohne externes LLM, vollständig lokal**.
+Guardrails stellen sicher, dass ausschließlich lesende `SELECT`-Abfragen laufen
+(read-only Verbindung, keine Multi-Statements, keine schreibenden Keywords).
 
-### Agent starten
-
-```bash
-python agent/scout_agent.py
-```
+> **Ausführungskontext:** Der Agent ist für den **Container-Betrieb** ausgelegt
+> (DB-Host `host.docker.internal`, Pfade unter `/workspace`) und läuft auf dem
+> Host nur mit angepasstem DB-Host. `agent/agent_api.py` stellt zusätzlich eine
+> kleine REST-Schnittstelle bereit (`GET /ask?q=...`, Port 5005) und benötigt
+> **Flask** (`pip install flask`).
 
 ### Verfügbare Befehle
 
@@ -174,6 +177,7 @@ ingestion/             fetch_bundesliga.py (Batch) · kafka_live_producer.py (Li
 processing/            spark_transform.py · load_to_postgres.py · minio_sync.py
 analytics/             scouting_score.py · form_index.py · similarity_score.py
 api/                   scores.py (FastAPI REST-API)
+agent/                 scout_agent.py · agent_api.py (Text-to-SQL, Container)
 tools/                 grafana_setup.py · grafana-dashboard-template.json
 grafana/               Grafana-Provisioning (Datasource + Dashboard)
 data/                  Rohdaten + kuratierte Tabellen (lokal, in .gitignore)
@@ -194,7 +198,7 @@ Vom Docker-Stack bereitgestellt (`docker compose up -d`):
 | Grafana      | http://localhost:3000   | admin / admin           |
 | PostgreSQL   | localhost:5432          | scouting / scouting     |
 | MinIO        | http://localhost:9001   | minioadmin / minioadmin |
-| Kafka UI     | http://localhost:8081   | admin / admin                       |
+| Kafka UI     | http://localhost:8081   | – (kein Login)          |
 | Kafka Broker | localhost:9092          | –                       |
 
 Separat gestartet: **REST-API** http://localhost:8001/docs (`uvicorn …`).

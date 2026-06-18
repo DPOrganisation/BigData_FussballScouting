@@ -103,7 +103,7 @@ Nach `docker compose up -d` (bzw. nach Schritt 0) laufen:
 |---|---|---|
 | Grafana      | http://localhost:3000     | admin / admin           |
 | PostgreSQL   | localhost:5432            | scouting / scouting     |
-| Kafka UI     | http://localhost:8081     | admin / admin                       |
+| Kafka UI     | http://localhost:8081     | – (kein Login)           |
 | MinIO        | http://localhost:9001     | minioadmin / minioadmin |
 | Kafka Broker | localhost:9092            | —                       |
 
@@ -167,6 +167,17 @@ Buckets/Objekte einsehen: http://localhost:9001 (minioadmin / minioadmin).
 
 > Bucket-Namen und Zugang sind über `.env` konfigurierbar
 > (`MINIO_BUCKET_RAW`, `MINIO_BUCKET_CURATED`, `MINIO_ENDPOINT`, …).
+
+---
+
+## 9. KI-Agent (Text-to-SQL, optional)
+
+`agent/scout_agent.py` ist ein lokaler, **read-only** Text-to-SQL-Agent
+(regelbasiert, ohne externes LLM). Er ist für den **Container-Betrieb** gebaut
+(DB-Host `host.docker.internal`, Pfade unter `/workspace`) und läuft auf dem Host
+nur mit angepasstem DB-Host. `agent/agent_api.py` bietet zusätzlich eine kleine
+REST-Schnittstelle (`GET /ask?q=...`, Port 5005) und benötigt **Flask**
+(`pip install flask`). Beispielbefehle stehen im README.
 
 ---
 

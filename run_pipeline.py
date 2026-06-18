@@ -263,7 +263,7 @@ Nächste (dauerhaft laufende) Dienste — bei Bedarf in EIGENEN Terminals starte
 
 Dashboards & UIs:
   Grafana    http://localhost:3000   (admin / admin)
-  Kafka UI   http://localhost:8081  (admin / admin)
+  Kafka UI   http://localhost:8081  (kein Login)
   MinIO      http://localhost:9001    (minioadmin / minioadmin)
 """)
 
