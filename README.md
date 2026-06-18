@@ -129,6 +129,43 @@ Topic `bundesliga.live.events`, Kontrolle über die Kafka UI (http://localhost:8
 
 ---
 
+## KI-Agent (Text-to-SQL)
+
+Der Agent übersetzt natürlichsprachige Befehle direkt in SQL-Abfragen auf PostgreSQL — ohne externes LLM, vollständig lokal, read-only.
+
+### Agent starten
+
+```bash
+python agent/scout_agent.py
+```
+
+### Verfügbare Befehle
+
+| Befehl | Was er macht |
+|---|---|
+| `Befehle` / `Hilfe` | Zeigt diese Übersicht |
+| `Top 10 nach Score` | Beste Scouting Scores |
+| `Top 10 nach Toren` | Meiste Tore (+ Assists) |
+| `Top 10 nach Minuten` | Meiste Spielminuten |
+| `Steigende Form / Aufsteiger` | Spieler mit steigendem Form-Trend (Talent-Scan) |
+| `Vergleiche <A> und <B>` | Zwei Spieler gegenüberstellen |
+| `Finde Spieler unter <Alter>` | Alle Spieler jünger als N Jahre |
+| `Alle Spieler aus <Team>` | Kader eines Vereins |
+| `Ähnliche Spieler zu <Name>` | Spielstil-Similarity |
+| `U23-Spieler nach Toren` | Beste Talente (≤23) nach Toren |
+| *(leere Eingabe)* | Beendet den Agenten |
+
+**Beispiele:**
+
+```
+> Vergleiche Musiala und Wirtz
+> Finde Spieler unter 21
+> Alle Spieler aus Wolfsburg
+> Ähnliche Spieler zu Gnabry
+```
+
+---
+
 ## Projektstruktur
 
 ```
@@ -157,18 +194,10 @@ Vom Docker-Stack bereitgestellt (`docker compose up -d`):
 | Grafana      | http://localhost:3000   | admin / admin           |
 | PostgreSQL   | localhost:5432          | scouting / scouting     |
 | MinIO        | http://localhost:9001   | minioadmin / minioadmin |
-| Kafka UI     | http://localhost:8081   | –                       |
+| Kafka UI     | http://localhost:8081   | admin / admin                       |
 | Kafka Broker | localhost:9092          | –                       |
 
 Separat gestartet: **REST-API** http://localhost:8001/docs (`uvicorn …`).
-
----
-
-## Roadmap (geplant)
-
-- **KI-Agent (Text-to-SQL):** lokaler, read-only Agent, der natürlichsprachige
-  Scouting-Fragen in SQL übersetzt. Noch nicht implementiert.
-- **Spark Structured Streaming:** Konsum der Kafka-Live-Events nach PostgreSQL.
 
 ---
 
