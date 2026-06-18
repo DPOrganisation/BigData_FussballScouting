@@ -1,107 +1,146 @@
 # Bundesliga Scouting Plattform — Big Data
 
-Datengetriebene Scouting-Plattform für die Deutsche Bundesliga.  
-Daten kommen von der [Bzzoiro Sports Data API](https://sports.bzzoiro.com/leagues/5/).
+Datengetriebene Scouting-Plattform für die Deutsche Bundesliga.
+Die Daten stammen von der [Bzzoiro Sports Data API](https://sports.bzzoiro.com/leagues/5/).
+
+Von Rohdaten bis Dashboard mit **einem Befehl**: `python run_pipeline.py`.
 
 ---
 
 ## Architektur
 
 ```
-Fussball-API ──► Raw JSON ──► Spark Batch ──► Curated Parquet / MinIO
-                                                        │
-Event-Generator ──► Kafka ──► Spark Streaming ──────────┤
-                                                        ▼
-                                                  PostgreSQL
-                                                     |    \
-                                                Grafana  KI-Agent
+Bzzoiro API ──► Raw JSON (data/raw) ──► Spark Batch ──► Curated Parquet (data/curated)
+                                                              │
+                                                              ├──► MinIO  (Lakehouse: scouting-raw / scouting-curated)
+                                                              ▼
+                                                         PostgreSQL  ──►  Scores · Form · Similarity
+                                                              │
+                                                 ┌────────────┴────────────┐
+                                                 ▼                         ▼
+                                          REST-API (FastAPI)            Grafana
+
+Live (optional):  Bzzoiro Live API ──► Kafka Producer ──► Topic „bundesliga.live.events"
 ```
 
 ---
 
 ## Tech Stack
 
-| Komponente       | Technologie                        |
-|------------------|------------------------------------|
-| Datenquelle      | Bzzoiro Sports Data API (Bundesliga)|
-| Batch Ingestion  | Python + Apache Spark              |
-| Streaming        | Apache Kafka + Spark Structured Streaming |
-| Object Store     | MinIO (Lakehouse)                  |
-| Serving DB       | PostgreSQL                         |
-| Analytics        | Apache Superset                    |
-| Monitoring       | Grafana                            |
-| KI-Agent         | Python (regelbasierter Text-to-SQL)|
+| Komponente       | Technologie                                  |
+|------------------|----------------------------------------------|
+| Datenquelle      | Bzzoiro Sports Data API (Bundesliga)         |
+| Batch Ingestion  | Python (`requests`)                          |
+| Batch Processing | Apache Spark (PySpark)                        |
+| Object Store     | MinIO (Lakehouse)                            |
+| Serving DB       | PostgreSQL                                    |
+| Analytics/Scores | Python (Scouting-Score, Form-Index, Similarity) |
+| REST-API         | FastAPI + Uvicorn                            |
+| Dashboards       | Grafana (Auto-Provisioning)                  |
+| Streaming        | Apache Kafka (Live-Event Producer)           |
+| Orchestrierung   | `run_pipeline.py` (Python)                    |
 
 ---
 
 ## Quick Start
+
+### Voraussetzungen
+
+- **Python 3.11+**
+- **Docker & Docker Compose** (`docker compose version`)
+- **Java 11 oder 17 (JDK)** — wird von PySpark benötigt (`java -version`)
 
 ### 1. Repo klonen & Umgebung vorbereiten
 
 ```bash
 git clone https://github.com/DPOrganisation/BigData_FussballScouting.git
 cd BigData_FussballScouting
-cp .env.example .env        # API-Token eintragen
+
+python -m venv .venv
+source .venv/bin/activate          # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
+
+cp .env.example .env               # danach BZZOIRO_API_TOKEN in .env eintragen
 ```
 
-### 2. Alle Services starten
+Token gibt es unter https://sports.bzzoiro.com/
+
+### 2. Alles aufsetzen — ein Befehl
 
 ```bash
-docker compose up -d
+python run_pipeline.py
 ```
 
-Gestartete Services: PostgreSQL, Kafka, Zookeeper, MinIO, Superset, Grafana, Kafka-UI.
+Das startet den Docker-Stack, wartet auf die Dienste und führt die komplette
+Pipeline **in korrekter Reihenfolge mit Erfolgs-Gating** aus:
 
-### 3. Batch-Daten laden
+| # | Schritt | Skript |
+|---|---|---|
+| 0 | Docker-Stack starten & auf Postgres/Grafana warten | `docker compose up -d` |
+| 1 | Rohdaten von der API holen | `ingestion/fetch_bundesliga.py` |
+| 2 | Raw → Curated (Parquet) | `processing/spark_transform.py` |
+| 3 | Curated → PostgreSQL | `processing/load_to_postgres.py` |
+| 4 | Scouting-Scores + `player_season_stats`-View | `analytics/scouting_score.py` |
+| 5 | Form-Index | `analytics/form_index.py` |
+| 6 | Similarity-Scores | `analytics/similarity_score.py` |
+| 7 | MinIO-Buckets anlegen & mit `raw`/`curated` befüllen | `processing/minio_sync.py` |
+| 8 | Grafana einrichten (Datasource-UID setzen, Dashboard laden) | `tools/grafana_setup.py` |
+
+Re-Runs sind idempotent (Ingestion-Cache + UPSERTs). Nützliche Flags:
 
 ```bash
-python ingestion/fetch_bundesliga.py
-python processing/spark_transform.py
+python run_pipeline.py --force          # Rohdaten komplett neu laden
+python run_pipeline.py --no-docker      # Stack läuft schon -> Schritt 0 überspringen
+python run_pipeline.py --from score     # ab einem Schritt wieder einsteigen
+python run_pipeline.py --skip-minio     # MinIO-Upload auslassen
+python run_pipeline.py --skip-grafana   # Grafana-Schritt auslassen
 ```
 
-### 4. Streaming starten (Kafka → PostgreSQL)
-
-Spark-Container manuell starten (einmalig):
-
-```bash
-docker run -d --name spark-master \
-  --network bigdata_fussballscouting_default \
-  --add-host=host.docker.internal:host-gateway \
-  --user 0 \
-  -v ~/BigData_FussballScouting:/workspace \
-  -w /workspace \
-  apache/spark-py:latest \
-  tail -f /dev/null
-
-docker exec -it spark-master pip install kafka-python psycopg2-binary python-dotenv
-```
-
-Event-Generator starten (simuliert Live-Spielereignisse → Kafka):
-
-```bash
-docker exec -d spark-master python3 /workspace/processing/event_generator.py
-```
-
-Spark Structured Streaming starten (Kafka → PostgreSQL `live_events`):
-
-```bash
-docker exec -it spark-master /opt/spark/bin/spark-submit \
-  --packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.4.0,org.postgresql:postgresql:42.7.3 \
-  /workspace/processing/spark_streaming.py
-```
+> Ausführliche Anleitung inkl. Troubleshooting: **[docs/setup.md](docs/setup.md)**
 
 ---
 
-## KI-Agent (Text-to-SQL)
+## REST-API (Scores)
 
-Der Agent übersetzt natürlichsprachige Befehle direkt in SQL-Abfragen auf PostgreSQL — ohne externes LLM, vollständig lokal, read-only.
-
-### Agent starten
+Die API ist ein langlaufender Dienst und wird bewusst separat gestartet:
 
 ```bash
-python agent/scout_agent.py
+uvicorn api.scores:app --host 0.0.0.0 --port 8001
 ```
+
+- Swagger UI: http://localhost:8001/docs
+- Endpunkte: `GET /api/scores`, `GET /api/scores/{player_id}`,
+  `GET /api/scores/player/{player_id}/history`, `GET /api/health`
+
+Read-only Zugriff auf die berechneten Scores in PostgreSQL.
+
+---
+
+## Live-Streaming (optional)
+
+Nur bei Live-Spieltagen relevant. Veröffentlicht Live-Events im 60-Sekunden-Takt
+nach Kafka:
+
+```bash
+python ingestion/kafka_live_producer.py
+```
+
+Topic `bundesliga.live.events`, Kontrolle über die Kafka UI (http://localhost:8081).
+
+---
+
+## KI-Agent (Text-to-SQL, optional)
+
+`agent/scout_agent.py` übersetzt natürlichsprachige Scouting-Befehle regelbasiert
+in SQL-Abfragen auf PostgreSQL — **ohne externes LLM, vollständig lokal**.
+Guardrails stellen sicher, dass ausschließlich lesende `SELECT`-Abfragen laufen
+(read-only Verbindung, keine Multi-Statements, keine schreibenden Keywords).
+
+> **Ausführungskontext:** Der Agent ist für den **Container-Betrieb** ausgelegt
+> (DB-Host `host.docker.internal`, Pfade unter `/workspace`) und läuft auf dem
+> Host nur mit angepasstem DB-Host. `agent/agent_api.py` stellt zusätzlich eine
+> kleine REST-Schnittstelle bereit (`GET /ask?q=...`, Port 5005) und benötigt
+> **Flask** (`pip install flask`).
 
 ### Verfügbare Befehle
 
@@ -133,39 +172,49 @@ python agent/scout_agent.py
 ## Projektstruktur
 
 ```
-ingestion/            Daten von API holen (Batch + Kafka Streaming)
-processing/           Spark-Jobs (Transform, KPIs, Features, Streaming)
-agent/                KI-Agent (Text-to-SQL, scout_agent.py)
-analytics/            Superset / Grafana Konfigurationen
-api/                  Hilfsskripte / API-Wrapper
-data/                 Rohdaten + kuratierte Tabellen (lokal, in .gitignore)
-docs/                 Setup-Anleitungen
-docker-compose.yml    Alle Services lokal starten
-requirements.txt      Python-Abhängigkeiten
-.env.example          Umgebungsvariablen-Template
+run_pipeline.py        Orchestrator — richtet alles automatisch ein
+ingestion/             fetch_bundesliga.py (Batch) · kafka_live_producer.py (Live)
+processing/            spark_transform.py · load_to_postgres.py · minio_sync.py
+analytics/             scouting_score.py · form_index.py · similarity_score.py
+api/                   scores.py (FastAPI REST-API)
+agent/                 scout_agent.py · agent_api.py (Text-to-SQL, Container)
+tools/                 grafana_setup.py · grafana-dashboard-template.json
+grafana/               Grafana-Provisioning (Datasource + Dashboard)
+data/                  Rohdaten + kuratierte Tabellen (lokal, in .gitignore)
+docs/                  Setup-Anleitung
+docker-compose.yml     Alle Dienste lokal starten
+requirements.txt       Python-Abhängigkeiten
+.env.example           Umgebungsvariablen-Template
 ```
 
 ---
 
-## Service URLs (nach `docker compose up -d`)
+## Dienste & URLs
 
-| Service      | URL                        | Zugangsdaten         |
-|--------------|----------------------------|----------------------|
-| Grafana      | http://localhost:3000       | admin / admin        |
-| Superset     | http://localhost:8088       | admin / admin        |
-| MinIO        | http://localhost:9001       | minioadmin / minioadmin |
-| Kafka UI     | http://localhost:8080       | –                    |
-| PostgreSQL   | localhost:5432              | scouting / scouting  |
+Vom Docker-Stack bereitgestellt (`docker compose up -d`):
+
+| Dienst       | URL                     | Zugangsdaten            |
+|--------------|-------------------------|-------------------------|
+| Grafana      | http://localhost:3000   | admin / admin           |
+| PostgreSQL   | localhost:5432          | scouting / scouting     |
+| MinIO        | http://localhost:9001   | minioadmin / minioadmin |
+| Kafka UI     | http://localhost:8081   | – (kein Login)          |
+| Kafka Broker | localhost:9092          | –                       |
+
+Separat gestartet: **REST-API** http://localhost:8001/docs (`uvicorn …`).
 
 ---
 
 ## Datenschutz / DSGVO
 
-Es werden ausschließlich öffentlich verfügbare bzw. synthetische Spielleistungsdaten verwendet. Keine personenbezogenen Echtdaten im Sinne der DSGVO werden verarbeitet. Der KI-Agent operiert read-only und hat keinen Schreibzugriff auf die Datenbank.
+Es werden ausschließlich öffentlich verfügbare bzw. synthetische
+Spielleistungsdaten verwendet. Es werden keine personenbezogenen Echtdaten im
+Sinne der DSGVO verarbeitet. Die REST-API operiert ausschließlich lesend und hat
+keinen Schreibzugriff auf die Datenbank.
 
 ---
 
 ## Team
 
-Leonardo Berisha, Dennis Berisha, Enes Albayrak, Arilla Kahraman, Aras Sheikho  
+Leonardo Berisha, Dennis Berisha, Enes Albayrak, Atilla Kahraman, Aras Sheikho
 RedGold Football — FC Bayern / LAFC Joint Venture Data Scouting

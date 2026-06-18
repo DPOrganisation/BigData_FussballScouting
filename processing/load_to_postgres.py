@@ -38,8 +38,19 @@ except ImportError:
 try:
     import psycopg2
     from psycopg2.extras import execute_values
+    from psycopg2.extensions import register_adapter, AsIs
 except ImportError:
     raise SystemExit("Fehlende Abhaengigkeit.\nInstalliere: pip install psycopg2-binary")
+
+# psycopg2 kann numpy-Skalare (z. B. numpy.int64 aus Parquet/pandas) nicht
+# direkt serialisieren -> auf native Python-Typen abbilden.
+def _adapt_numpy(value):
+    return AsIs(value.item())
+
+for _np_type in (np.int8, np.int16, np.int32, np.int64,
+                 np.uint8, np.uint16, np.uint32, np.uint64,
+                 np.float16, np.float32, np.float64, np.bool_):
+    register_adapter(_np_type, _adapt_numpy)
 
 # ------------------------------------------------------------------ Konfiguration
 CURATED = Path("data/curated")
