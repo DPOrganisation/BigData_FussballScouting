@@ -129,18 +129,32 @@ Topic `bundesliga.live.events`, Kontrolle über die Kafka UI (http://localhost:8
 
 ---
 
-## KI-Agent (Text-to-SQL, optional)
+## Web-Dashboard
+
+`web/scouting_dashboard.html` ist eine eigenständige Übersichtsseite mit den
+eingebetteten Grafana-Panels (Scouting Score, Vergleich, U23-Radar, Form …) und
+einem Chat zum Scout-Agent. Einfach **im Browser öffnen** — der Host wird
+automatisch erkannt (`localhost` bzw. die LAN-IP, wenn die Seite über HTTP
+ausgeliefert wird).
+
+Voraussetzung ist der laufende Stack (`python run_pipeline.py` bzw.
+`docker compose up -d`): Grafana hat **Embedding aktiviert** (anonymer
+Viewer-Zugriff) und der Scout-Agent läuft auf Port 5005.
+
+---
+
+## KI-Agent (Text-to-SQL)
 
 `agent/scout_agent.py` übersetzt natürlichsprachige Scouting-Befehle regelbasiert
 in SQL-Abfragen auf PostgreSQL — **ohne externes LLM, vollständig lokal**.
 Guardrails stellen sicher, dass ausschließlich lesende `SELECT`-Abfragen laufen
 (read-only Verbindung, keine Multi-Statements, keine schreibenden Keywords).
 
-> **Ausführungskontext:** Der Agent ist für den **Container-Betrieb** ausgelegt
-> (DB-Host `host.docker.internal`, Pfade unter `/workspace`) und läuft auf dem
-> Host nur mit angepasstem DB-Host. `agent/agent_api.py` stellt zusätzlich eine
-> kleine REST-Schnittstelle bereit (`GET /ask?q=...`, Port 5005) und benötigt
-> **Flask** (`pip install flask`).
+> **Läuft automatisch:** Der Agent startet als docker-compose-Service
+> (`scout-agent`) zusammen mit dem Stack und ist unter
+> `http://localhost:5005/ask?q=...` erreichbar. `agent/agent_api.py` (Flask) ist
+> der REST-Wrapper, den der Chat im Web-Dashboard nutzt; der Container bringt
+> Flask selbst mit.
 
 ### Verfügbare Befehle
 
