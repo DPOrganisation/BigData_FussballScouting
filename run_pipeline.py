@@ -261,10 +261,14 @@ Nächste (dauerhaft laufende) Dienste — bei Bedarf in EIGENEN Terminals starte
   Live-Streaming (optional, nur bei Spieltag):
       python ingestion/kafka_live_producer.py
 
+Web-Dashboard (eingebettete Grafana-Panels + Scout-Agent-Chat):
+      web/scouting_dashboard.html im Browser oeffnen
+
 Dashboards & UIs:
-  Grafana    http://localhost:3000   (admin / admin)
-  Kafka UI   http://localhost:8081  (kein Login)
-  MinIO      http://localhost:9001    (minioadmin / minioadmin)
+  Grafana      http://localhost:3000   (admin / admin)   [Embedding aktiv]
+  Scout-Agent  http://localhost:5005   (laeuft als Container-Service)
+  Kafka UI     http://localhost:8081   (kein Login)
+  MinIO        http://localhost:9001   (minioadmin / minioadmin)
 """)
 
 

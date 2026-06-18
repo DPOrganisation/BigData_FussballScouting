@@ -170,14 +170,20 @@ Buckets/Objekte einsehen: http://localhost:9001 (minioadmin / minioadmin).
 
 ---
 
-## 9. KI-Agent (Text-to-SQL, optional)
+## 9. Web-Dashboard & KI-Agent
 
-`agent/scout_agent.py` ist ein lokaler, **read-only** Text-to-SQL-Agent
-(regelbasiert, ohne externes LLM). Er ist für den **Container-Betrieb** gebaut
-(DB-Host `host.docker.internal`, Pfade unter `/workspace`) und läuft auf dem Host
-nur mit angepasstem DB-Host. `agent/agent_api.py` bietet zusätzlich eine kleine
-REST-Schnittstelle (`GET /ask?q=...`, Port 5005) und benötigt **Flask**
-(`pip install flask`). Beispielbefehle stehen im README.
+**Web-Dashboard:** `web/scouting_dashboard.html` einfach im Browser öffnen —
+es bettet die Grafana-Panels per `<iframe>` ein und bietet unten rechts einen
+Chat zum Scout-Agent. Der Host wird automatisch erkannt (`localhost` bzw. die
+LAN-IP, wenn die Seite über HTTP ausgeliefert wird). Damit die Panels ohne Login
+rendern, ist im Grafana-Container **Embedding aktiviert** (anonymer
+Viewer-Zugriff, `GF_AUTH_ANONYMOUS_ENABLED` + `GF_SECURITY_ALLOW_EMBEDDING`).
+
+**KI-Agent:** `agent/scout_agent.py` ist ein lokaler, **read-only**
+Text-to-SQL-Agent (regelbasiert, ohne externes LLM). Er läuft als
+docker-compose-Service **`scout-agent`** automatisch mit dem Stack und ist über
+`agent/agent_api.py` (Flask) unter `http://localhost:5005/ask?q=...` erreichbar —
+genau das nutzt der Chat im Web-Dashboard. Beispielbefehle stehen im README.
 
 ---
 
