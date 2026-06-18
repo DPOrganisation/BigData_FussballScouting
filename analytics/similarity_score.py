@@ -99,7 +99,7 @@ CREATE INDEX IF NOT EXISTS idx_psim_score   ON player_similarity (similarity_sco
 def get_conn():
     return psycopg2.connect(
         host=PG_HOST, port=PG_PORT,
-        dbname=PG_DB, user=PG_USER, password=PG_PASS
+        dbname=PG_DB, user=PG_USER, password=PG_PASS, options="-c client_encoding=UTF8"
     )
 
 
