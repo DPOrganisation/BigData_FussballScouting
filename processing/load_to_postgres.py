@@ -66,7 +66,7 @@ PMS_INT_COLS = [
 def get_conn():
     return psycopg2.connect(
         host=PG_HOST, port=PG_PORT,
-        dbname=PG_DB, user=PG_USER, password=PG_PASS
+        dbname=PG_DB, user=PG_USER, password=PG_PASS, options="-c client_encoding=UTF8"
     )
 
 
