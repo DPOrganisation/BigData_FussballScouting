@@ -107,11 +107,31 @@ services:
     environment:
       GF_SECURITY_ADMIN_USER: admin
       GF_SECURITY_ADMIN_PASSWORD: admin
+      # Embedding: erlaubt die <iframe>-Einbettung der Panels (web/scouting_dashboard.html)
+      # ohne Login (anonymer Viewer-Zugriff).
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_SECURITY_ALLOW_EMBEDDING: "true"
     volumes:
       - grafana_data:/var/lib/grafana
       # Auto-Provisioning: Datasource + Dashboard werden beim Start geladen
       - ./grafana/provisioning:/etc/grafana/provisioning
       - ./grafana/dashboards:/var/lib/grafana/dashboards
+
+  # ---- Scout-Agent (Text-to-SQL REST-API für das Web-Dashboard) ----
+  scout-agent:
+    image: python:3.12-slim
+    container_name: scouting-agent
+    depends_on:
+      - postgres
+    ports:
+      - "5005:5005"
+    volumes:
+      - ./:/workspace
+    working_dir: /workspace
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    command: sh -c "pip install --no-cache-dir flask psycopg2-binary && python agent/agent_api.py"
 
 volumes:
   minio_data:
