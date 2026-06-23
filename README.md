@@ -168,7 +168,7 @@ Guardrails stellen sicher, dass ausschließlich lesende `SELECT`-Abfragen laufen
 | `Vergleiche <A> und <B>` | Zwei Spieler gegenüberstellen |
 | `Finde Spieler unter <Alter>` | Alle Spieler jünger als N Jahre |
 | `Alle Spieler aus <Team>` | Kader eines Vereins |
-| `Ähnliche Spieler zu <Name>` | Spielstil-Similarity |
+| `Aehnliche Spieler zu <Name>` | Spielstil-Similarity |
 | `U23-Spieler nach Toren` | Beste Talente (≤23) nach Toren |
 | *(leere Eingabe)* | Beendet den Agenten |
 
@@ -178,7 +178,7 @@ Guardrails stellen sicher, dass ausschließlich lesende `SELECT`-Abfragen laufen
 > Vergleiche Musiala und Wirtz
 > Finde Spieler unter 21
 > Alle Spieler aus Wolfsburg
-> Ähnliche Spieler zu Gnabry
+> Aehnliche Spieler zu Gnabry
 ```
 
 ---
