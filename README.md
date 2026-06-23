@@ -232,3 +232,18 @@ keinen Schreibzugriff auf die Datenbank.
 
 Leonardo Berisha, Dennis Berisha, Enes Albayrak, Atilla Kahraman, Aras Sheikho
 RedGold Football — FC Bayern / LAFC Joint Venture Data Scouting
+
+## Rechtlicher Hinweis / Sperrvermerk
+
+- [LICENSE](LICENSE)
+
+Copyright (c) 2026 Enes Albayrak, Atilla Kahraman, Leonardo Berisha, Dennis Berisha, Aras Sheikho.
+Alle Rechte vorbehalten.
+
+Dieses Repository enthält Quellcode und Dokumente im Rahmen einer Prüfungsleistung an der Hochschule Hannover. 
+Der Inhalt ist vertraulich. Jede Vervielfältigung, Verbreitung, Bearbeitung oder 
+Verwertung außerhalb der gesetzlichen Grenzen des Urheberrechtes und der 
+Prüfungsordnung bedarf der vorherigen schriftlichen Zustimmung des Autors. 
+
+Der Zugriff wird ausschließlich den zuständigen Prüfern und Betreuern zum Zweck 
+der Bewertung gewährt.
