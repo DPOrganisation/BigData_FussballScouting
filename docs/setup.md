@@ -115,7 +115,7 @@ Die API ist ein **langlaufender Server** und wird vom Setup-Skript bewusst
 **nicht** automatisch gestartet. In einem eigenen Terminal:
 
 ```bash
-uvicorn api.scores:app --host 0.0.0.0 --port 8001
+uvicorn api.scores:app --host 127.0.0.1 --port 8001
 ```
 
 - Swagger UI:  http://localhost:8001/docs
@@ -171,6 +171,11 @@ Buckets/Objekte einsehen: http://localhost:9001 (minioadmin / minioadmin).
 ---
 
 ## 9. Web-Dashboard & KI-Agent
+
+> **Netzwerk:** Die Docker-Dienste sind standardmäßig nur auf dem eigenen Rechner
+> (`127.0.0.1`) erreichbar. Für Zugriff aus dem Netzwerk `BIND_IP=0.0.0.0` in der
+> `.env` setzen und vorher alle Standard-Passwörter ändern. Kafka, Kafka UI und
+> Scout-Agent haben keine Anmeldung, daher nur in vertrauenswürdigen Netzen öffnen.
 
 **Web-Dashboard:** `web/scouting_dashboard.html` einfach im Browser öffnen —
 es bettet die Grafana-Panels per `<iframe>` ein und bietet unten rechts einen

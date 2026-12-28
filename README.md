@@ -100,12 +100,17 @@ python run_pipeline.py --skip-grafana   # Grafana-Schritt auslassen
 
 ---
 
+> **Netzwerk:** Die Docker-Dienste sind standardmäßig nur auf dem eigenen Rechner
+> (`127.0.0.1`) erreichbar. Für Zugriff aus dem Netzwerk `BIND_IP=0.0.0.0` in der
+> `.env` setzen und vorher alle Standard-Passwörter ändern. Kafka, Kafka UI und
+> Scout-Agent haben keine Anmeldung, daher nur in vertrauenswürdigen Netzen öffnen.
+
 ## REST-API (Scores)
 
 Die API ist ein langlaufender Dienst und wird bewusst separat gestartet:
 
 ```bash
-uvicorn api.scores:app --host 0.0.0.0 --port 8001
+uvicorn api.scores:app --host 127.0.0.1 --port 8001
 ```
 
 - Swagger UI: http://localhost:8001/docs

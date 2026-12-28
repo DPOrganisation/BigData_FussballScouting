@@ -255,7 +255,7 @@ def main():
 Nächste (dauerhaft laufende) Dienste — bei Bedarf in EIGENEN Terminals starten:
 
   REST-API (Scores):
-      uvicorn api.scores:app --host 0.0.0.0 --port 8001
+      uvicorn api.scores:app --host 127.0.0.1 --port 8001
       ->  http://localhost:8001/docs
 
   Live-Streaming (optional, nur bei Spieltag):

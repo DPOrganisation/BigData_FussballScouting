@@ -1,8 +1,12 @@
-import re, sys, psycopg2
+import os, re, sys, psycopg2
 
 # ---------- DB-Verbindung (read-only, UTF-8) ----------
-DB = dict(host="host.docker.internal", dbname="scouting",
-          user="scouting", password="scouting", client_encoding="utf8")
+DB = dict(host=os.getenv("POSTGRES_HOST", "localhost"),
+          port=int(os.getenv("POSTGRES_PORT", "5432")),
+          dbname=os.getenv("POSTGRES_DB", "scouting"),
+          user=os.getenv("POSTGRES_USER", "scouting"),
+          password=os.getenv("POSTGRES_PASSWORD", "scouting"),
+          client_encoding="utf8")
 
 HELP = """
 Verfuegbare Befehle:
@@ -20,7 +24,7 @@ Beenden: leere Eingabe.
 """
 
 # ---------- Tool: read-only SQL ausfuehren ----------
-def run_sql(sql):
+def run_sql(sql, params=None):
     # Guardrail 1: nur SELECT
     if not re.match(r"^\s*select\b", sql, re.IGNORECASE):
         raise ValueError("Nur SELECT-Abfragen erlaubt.")
@@ -34,13 +38,15 @@ def run_sql(sql):
     conn = psycopg2.connect(**DB)
     conn.set_session(readonly=True)          # Guardrail 4: Verbindung read-only
     cur = conn.cursor()
-    cur.execute(sql)
+    cur.execute(sql, params)
     cols = [d[0] for d in cur.description]
     rows = cur.fetchall()
     cur.close(); conn.close()
     return cols, rows
 
 # ---------- NL -> SQL (regelbasierter Intent-Router, ohne LLM) ----------
+# Gibt (sql, params) zurueck. Nutzereingaben NIE in den SQL-String einsetzen,
+# sondern immer als Parameter uebergeben (Schutz vor SQL-Injection).
 def question_to_sql(question):
     q = question.lower()
 
@@ -55,8 +61,8 @@ def question_to_sql(question):
         return ("SELECT player_name, ROUND(scouting_score::numeric,2) AS score, position, "
                 "team_name, total_minutes, matches_played "
                 "FROM player_scores "
-                f"WHERE player_name ILIKE '%{a}%' OR player_name ILIKE '%{b}%' "
-                "ORDER BY scouting_score DESC")
+                "WHERE player_name ILIKE %s OR player_name ILIKE %s "
+                "ORDER BY scouting_score DESC", (f"%{a}%", f"%{b}%"))
 
     # Aehnliche Spieler zu X
     if "ähnlich" in q or "aehnlich" in q or "similar" in q:
@@ -65,8 +71,8 @@ def question_to_sql(question):
         return ("SELECT similar_name, ROUND(similarity_score::numeric,3) AS similarity, "
                 "similar_pos_group "
                 "FROM player_similarity "
-                f"WHERE player_name ILIKE '%{name}%' "
-                "ORDER BY similarity_score DESC LIMIT 10")
+                "WHERE player_name ILIKE %s "
+                "ORDER BY similarity_score DESC LIMIT 10", (f"%{name}%",))
 
     # Alle Spieler aus <Team>
     if re.search(r"\baus\s+\S", q):
@@ -74,8 +80,8 @@ def question_to_sql(question):
         team = m.group(1).strip(" \"'“”")
         return ("SELECT name, position, team_name, nationality "
                 "FROM players "
-                f"WHERE team_name ILIKE '%{team}%' "
-                "ORDER BY name LIMIT 50")
+                "WHERE team_name ILIKE %s "
+                "ORDER BY name LIMIT 50", (f"%{team}%",))
 
     # Finde Spieler unter <Alter>
     if "unter" in q and re.search(r"\d", q):
@@ -85,8 +91,8 @@ def question_to_sql(question):
                 "position, team_name "
                 "FROM players "
                 "WHERE date_of_birth ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' "
-                f"AND date_part('year', age(CURRENT_DATE, date_of_birth::date))::int < {n} "
-                "ORDER BY alter_jahre ASC LIMIT 30")
+                "AND date_part('year', age(CURRENT_DATE, date_of_birth::date))::int < %s "
+                "ORDER BY alter_jahre ASC LIMIT 30", (n,))
 
     # U23-Spieler mit den meisten Toren
     if "u23" in q or "u-23" in q:
@@ -99,7 +105,7 @@ def question_to_sql(question):
                 "WHERE p.date_of_birth ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' "
                 "AND date_part('year', age(CURRENT_DATE, p.date_of_birth::date))::int <= 23 "
                 "GROUP BY p.name, p.date_of_birth, p.position, p.team_name "
-                "ORDER BY tore DESC LIMIT 10")
+                "ORDER BY tore DESC LIMIT 10", None)
 
     # Spieler mit steigender Form (Talent-Scan)
     if "form" in q or "aufsteiger" in q or "steigend" in q or "trend" in q:
@@ -109,20 +115,20 @@ def question_to_sql(question):
                 "ROUND(trend::numeric,2) AS trend "
                 "FROM player_form "
                 "WHERE trend > 0 "
-                "ORDER BY trend DESC, form_5 DESC LIMIT 15")
+                "ORDER BY trend DESC, form_5 DESC LIMIT 15", None)
 
     # Top 10 nach Toren
     if "tor" in q or "goal" in q:
         return ("SELECT player_name, SUM(goals) AS tore, SUM(assists) AS assists "
                 "FROM player_match_stats "
                 "GROUP BY player_id, player_name "
-                "ORDER BY tore DESC LIMIT 10")
+                "ORDER BY tore DESC LIMIT 10", None)
 
     # Top 10 nach Minuten
     if "minut" in q:
         return ("SELECT player_name, total_minutes, matches_played, team_name "
                 "FROM player_scores "
-                "ORDER BY total_minutes DESC LIMIT 10")
+                "ORDER BY total_minutes DESC LIMIT 10", None)
 
     # Top 10 nach Scouting Score
     if "score" in q or "scouting" in q or "top" in q or "beste" in q:
@@ -130,7 +136,7 @@ def question_to_sql(question):
                 "position, team_name "
                 "FROM player_scores "
                 "WHERE scouting_score IS NOT NULL "
-                "ORDER BY scouting_score DESC LIMIT 10")
+                "ORDER BY scouting_score DESC LIMIT 10", None)
 
     raise ValueError("Frage nicht erkannt. Tippe 'Befehle' fuer die Liste.")
 
@@ -141,9 +147,11 @@ def answer(question):
             or q.strip() in ("?", "menu", "menü"):
         print(HELP)
         return
-    sql = question_to_sql(question)
+    sql, params = question_to_sql(question)
     print("\nSQL:", sql)
-    cols, rows = run_sql(sql)
+    if params:
+        print("Parameter:", ", ".join(map(str, params)))
+    cols, rows = run_sql(sql, params)
     print("\nErgebnis:")
     print(" | ".join(cols))
     print("-" * 70)

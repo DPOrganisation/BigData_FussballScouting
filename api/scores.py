@@ -11,8 +11,8 @@ Endpunkte:
   GET /redoc                             - ReDoc
 
 Start:
-    uvicorn api.scores:app --host 0.0.0.0 --port 8001 --reload
-    PORT=9000 uvicorn api.scores:app --host 0.0.0.0 --port 8001
+    uvicorn api.scores:app --host 127.0.0.1 --port 8001 --reload
+    PORT=9000 uvicorn api.scores:app --host 127.0.0.1 --port 8001
 """
 
 import json
