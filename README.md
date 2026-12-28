@@ -244,6 +244,3 @@ Dieses Repository enthält Quellcode und Dokumente im Rahmen einer Prüfungsleis
 Der Inhalt ist vertraulich. Jede Vervielfältigung, Verbreitung, Bearbeitung oder 
 Verwertung außerhalb der gesetzlichen Grenzen des Urheberrechtes und der 
 Prüfungsordnung bedarf der vorherigen schriftlichen Zustimmung des Autors. 
-
-Der Zugriff wird ausschließlich den zuständigen Prüfern und Betreuern zum Zweck 
-der Bewertung gewährt.
